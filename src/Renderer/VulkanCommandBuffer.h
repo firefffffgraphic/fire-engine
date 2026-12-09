@@ -45,7 +45,6 @@ public:
     void blitToSwapchainImage(
         VulkanRenderTarget& renderTarget,
         VkImage swapchainImage,
-        VkImageLayout oldSwapchainLayout,
         VkExtent2D swapchainExtent
     );
 

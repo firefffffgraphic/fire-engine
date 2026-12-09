@@ -44,7 +44,10 @@ void VulkanContext::initialize(VulkanWindow& window)
 #ifndef NDEBUG
     instanceBuilder
         .request_validation_layers()
-        .use_default_debug_messenger();
+        .use_default_debug_messenger()
+        .add_validation_feature_enable(
+            VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+        );
 #endif
 
     auto instanceResult = instanceBuilder.build();

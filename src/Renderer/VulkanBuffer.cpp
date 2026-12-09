@@ -371,30 +371,52 @@ void VulkanBuffer::copyTo(
     // Make the copied data visible to subsequent GPU reads.
     VkAccessFlags destinationAccess = 0;
 
-    VkPipelineStageFlags destinationStages =
-        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    // Only the stages that can actually consume this buffer.
+    VkPipelineStageFlags destinationStages = 0;
+
+    constexpr VkPipelineStageFlags shaderStages =
+        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
 
     if (destination.usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+    {
         destinationAccess |= VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+        destinationStages |= VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
+    }
 
     if (destination.usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT)
+    {
         destinationAccess |= VK_ACCESS_INDEX_READ_BIT;
+        destinationStages |= VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
+    }
 
     if (destination.usage & VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)
+    {
         destinationAccess |= VK_ACCESS_UNIFORM_READ_BIT;
+        destinationStages |= shaderStages;
+    }
 
     if (destination.usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
     {
         destinationAccess |=
             VK_ACCESS_SHADER_READ_BIT |
             VK_ACCESS_SHADER_WRITE_BIT;
+        destinationStages |= shaderStages;
     }
 
     if (destination.usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
+    {
         destinationAccess |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+        destinationStages |= VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+    }
 
+    // Unknown consumer: fall back to the conservative scope.
     if (destinationAccess == 0)
+    {
         destinationAccess = VK_ACCESS_MEMORY_READ_BIT;
+        destinationStages = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    }
 
     VkBufferMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;

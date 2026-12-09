@@ -177,7 +177,19 @@ void VulkanCommandBuffer::beginRendering(
         barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barriers[1].image = renderTarget.getDepthImage();
-        barriers[1].subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        {
+            // Combined depth/stencil formats require both aspects in a barrier.
+            const VkFormat depthFormat = renderTarget.getDepthFormat();
+
+            const bool hasStencil =
+                depthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+                depthFormat == VK_FORMAT_D24_UNORM_S8_UINT ||
+                depthFormat == VK_FORMAT_D16_UNORM_S8_UINT;
+
+            barriers[1].subresourceRange.aspectMask =
+                VK_IMAGE_ASPECT_DEPTH_BIT |
+                (hasStencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+        }
         barriers[1].subresourceRange.baseMipLevel = 0;
         barriers[1].subresourceRange.levelCount = 1;
         barriers[1].subresourceRange.baseArrayLayer = 0;
@@ -333,7 +345,6 @@ void VulkanCommandBuffer::copyColorToBuffer(
 void VulkanCommandBuffer::blitToSwapchainImage(
     VulkanRenderTarget& renderTarget,
     VkImage swapchainImage,
-    VkImageLayout oldSwapchainLayout,
     VkExtent2D swapchainExtent
 )
 {
@@ -365,12 +376,16 @@ void VulkanCommandBuffer::blitToSwapchainImage(
         1, &sourceToTransfer
     );
 
-    // Swapchain image: UNDEFINED/PRESENT -> TRANSFER_DST
+    // Swapchain image: UNDEFINED -> TRANSFER_DST.
+    // The blit overwrites the whole image, so old contents are not
+    // preserved. srcStage is TRANSFER to match the stage the
+    // image-available semaphore waits on (see VulkanPresenter), which
+    // orders this layout transition after the acquire.
     VkImageMemoryBarrier destinationToTransfer{};
     destinationToTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     destinationToTransfer.srcAccessMask = 0;
     destinationToTransfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    destinationToTransfer.oldLayout = oldSwapchainLayout;
+    destinationToTransfer.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     destinationToTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     destinationToTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     destinationToTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -381,14 +396,9 @@ void VulkanCommandBuffer::blitToSwapchainImage(
     destinationToTransfer.subresourceRange.baseArrayLayer = 0;
     destinationToTransfer.subresourceRange.layerCount = 1;
 
-    VkPipelineStageFlags destinationSourceStage =
-        oldSwapchainLayout == VK_IMAGE_LAYOUT_UNDEFINED
-        ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
-        : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
-
     vkCmdPipelineBarrier(
         commandBuffer,
-        destinationSourceStage,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_TRANSFER_BIT,
         0,
         0, nullptr,
