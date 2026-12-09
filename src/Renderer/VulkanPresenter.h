@@ -74,7 +74,6 @@ private:
     std::vector<std::unique_ptr<VulkanFrameData>>& frames;
     VulkanQueue& queue;
 
-    std::vector<VkImageLayout> imageLayouts;
     std::vector<PendingFrame> pendingFrames;
 
     std::vector<AcquireRecord> acquireRecords;

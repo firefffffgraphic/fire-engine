@@ -38,6 +38,25 @@ struct Vertex
     float color[3];
 };
 
+// Waits for the GPU before any resource declared earlier is destroyed.
+// Declared after all other renderer objects, so it is destroyed first
+// during stack unwinding (including when an exception escapes the loop).
+struct DeviceIdleGuard
+{
+    VkDevice device = VK_NULL_HANDLE;
+
+    explicit DeviceIdleGuard(VkDevice device) : device(device) {}
+
+    ~DeviceIdleGuard()
+    {
+        if (device != VK_NULL_HANDLE)
+            vkDeviceWaitIdle(device);
+    }
+
+    DeviceIdleGuard(const DeviceIdleGuard&) = delete;
+    DeviceIdleGuard& operator=(const DeviceIdleGuard&) = delete;
+};
+
 static double elapsedMilliseconds(
     std::chrono::steady_clock::time_point start,
     std::chrono::steady_clock::time_point end)
@@ -359,6 +378,8 @@ int main()
         );
 
         VulkanProfiler profiler;
+
+        DeviceIdleGuard deviceIdleGuard(context.getDevice());
 
         std::cout << "FireEngine initialized successfully!\n";
 

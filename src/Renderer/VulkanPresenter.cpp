@@ -47,11 +47,6 @@ VulkanPresenter::VulkanPresenter(
         );
     }
 
-    imageLayouts.resize(
-        swapchain.getImageCount(),
-        VK_IMAGE_LAYOUT_UNDEFINED
-    );
-
     acquireRecords.resize(
         sync.getFramesInFlight()
     );
@@ -401,14 +396,10 @@ bool VulkanPresenter::presentLatestCompletedFrame()
     presentCommandBuffer.blitToSwapchainImage(
         frame.getRenderTarget(),
         swapchain.getImages()[acquiredImageIndex],
-        imageLayouts[acquiredImageIndex],
         swapchain.getExtent()
     );
 
     frame.endPresentation();
-
-    imageLayouts[acquiredImageIndex] =
-        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
     // ------------------------------------------------------------
     // 4. Submit the blit.
@@ -574,11 +565,6 @@ void VulkanPresenter::recreateSwapchain()
             }
         }
     }
-
-    imageLayouts.assign(
-        swapchain.getImageCount(),
-        VK_IMAGE_LAYOUT_UNDEFINED
-    );
 
     // A presentation on the replacement chain must complete
     // before any accumulated retired chain can be destroyed.
