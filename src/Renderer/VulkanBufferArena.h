@@ -1,0 +1,67 @@
+
+#pragma once
+
+#include <vulkan/vulkan.h>
+
+#include "VulkanBuffer.h"
+
+#include <cstdint>
+
+class VulkanContext;
+
+class VulkanBufferArena
+{
+public:
+    struct Allocation
+    {
+        VkDeviceSize offset = 0;
+        VkDeviceSize size = 0;
+
+        bool isValid() const
+        {
+            return size != 0;
+        }
+    };
+
+    VulkanBufferArena(
+        VulkanContext& context,
+        VkDeviceSize capacity,
+        VkBufferUsageFlags usage
+    );
+
+    VulkanBufferArena(const VulkanBufferArena&) = delete;
+    VulkanBufferArena& operator=(const VulkanBufferArena&) = delete;
+
+    Allocation allocate(
+        VkDeviceSize size,
+        VkDeviceSize alignment = 16
+    );
+
+    void write(
+        const Allocation& allocation,
+        const void* data,
+        VkDeviceSize size,
+        VkDeviceSize relativeOffset = 0
+    );
+
+    void markUsed(uint64_t timelineValue);
+
+    void reset();
+
+    VkBuffer getHandle() const;
+
+    VkDeviceSize getCapacity() const;
+    VkDeviceSize getUsedSize() const;
+    VkDeviceSize getRemainingSize() const;
+
+private:
+    VkDeviceSize alignUp(
+        VkDeviceSize value,
+        VkDeviceSize alignment
+    ) const;
+
+    VulkanBuffer buffer;
+
+    VkDeviceSize capacity = 0;
+    VkDeviceSize usedSize = 0;
+};

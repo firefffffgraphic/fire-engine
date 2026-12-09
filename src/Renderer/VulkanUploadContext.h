@@ -1,0 +1,63 @@
+#pragma once
+
+#include <vulkan/vulkan.h>
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+class VulkanContext;
+class VulkanQueue;
+class VulkanCommandPool;
+class VulkanCommandBuffer;
+class VulkanBuffer;
+
+class VulkanUploadContext
+{
+public:
+    VulkanUploadContext(
+        VulkanContext& context,
+        VulkanQueue& queue,
+        uint32_t framesInFlight = 3
+    );
+
+    ~VulkanUploadContext();
+
+    VulkanUploadContext(const VulkanUploadContext&) = delete;
+    VulkanUploadContext& operator=(const VulkanUploadContext&) = delete;
+
+    void begin();
+
+    void upload(
+        const void* data,
+        VkDeviceSize size,
+        VulkanBuffer& destination,
+        VkDeviceSize destinationOffset = 0
+    );
+
+    uint64_t submit();
+
+    bool isRecording() const;
+
+private:
+    struct UploadSlot
+    {
+        std::unique_ptr<VulkanCommandPool> commandPool;
+        std::unique_ptr<VulkanCommandBuffer> commandBuffer;
+
+        std::vector<std::unique_ptr<VulkanBuffer>> stagingBuffers;
+
+        // Buffers receiving uploaded data.
+        std::vector<VulkanBuffer*> destinationBuffers;
+
+        uint64_t retireValue = 0;
+    };
+
+    VulkanContext& context;
+    VulkanQueue& queue;
+
+    std::vector<UploadSlot> slots;
+
+    uint32_t currentSlot = 0;
+    bool recording = false;
+};
