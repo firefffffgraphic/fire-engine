@@ -58,7 +58,7 @@ int main()
         config.window.height = 720;
         config.window.title = "FireEngine";
 
-        config.renderer.vsync = true;
+        config.renderer.vsync = false;
 
         config.renderer.framesInFlight = 3;
 
