@@ -24,6 +24,7 @@ FireEngine::~FireEngine()
     shutdown();
 }
 
+
 void FireEngine::initialize()
 {
     if (initialized)
@@ -50,8 +51,21 @@ void FireEngine::initialize()
 
         swapchain = std::make_unique<VulkanSwapchain>(
             *context,
-            *window
+            *window,
+            config.renderer.vsync
         );
+
+        // Use the actual swapchain dimensions, not the requested
+        // window dimensions. These can differ due to DPI scaling
+        // or surface capabilities.
+        const VkExtent2D swapchainExtent = swapchain->getExtent();
+
+        if (swapchainExtent.width == 0 || swapchainExtent.height == 0)
+        {
+            throw std::runtime_error(
+                "Swapchain was created with an invalid extent."
+            );
+        }
 
         sync = std::make_unique<VulkanSync>(
             *context,
@@ -60,15 +74,16 @@ void FireEngine::initialize()
         );
 
         frames.reserve(config.renderer.framesInFlight);
+
         for (uint32_t i = 0;
-             i < config.renderer.framesInFlight;
-             ++i)
+            i < config.renderer.framesInFlight;
+            ++i)
         {
             frames.push_back(
                 std::make_unique<VulkanFrameData>(
                     *context,
-                    config.window.width,
-                    config.window.height,
+                    swapchainExtent.width,
+                    swapchainExtent.height,
                     config.dynamicVertexBufferSize,
                     config.dynamicIndexBufferSize
                 )
@@ -165,7 +180,7 @@ VulkanFrameData* FireEngine::beginFrame()
         return nullptr;
 
     // Present the newest completed render, if one is available.
-    presenter->presentLatestCompletedFrame();
+    lastFramePresented = presenter->presentLatestCompletedFrame();
 
     activeFrame = presenter->beginFrame();
     return activeFrame;
@@ -248,4 +263,8 @@ std::vector<std::unique_ptr<VulkanFrameData>>& FireEngine::getFrames()
 const FireEngineConfig& FireEngine::getConfig() const
 {
     return config;
+}
+bool FireEngine::wasLastFramePresented() const
+{
+    return lastFramePresented;
 }

@@ -26,6 +26,8 @@ public:
     VulkanFrameData(const VulkanFrameData&) = delete;
     VulkanFrameData& operator=(const VulkanFrameData&) = delete;
 
+    void resizeRenderTarget(uint32_t width, uint32_t height);
+
     void begin(uint64_t completedTimelineValue);
     void end();
 

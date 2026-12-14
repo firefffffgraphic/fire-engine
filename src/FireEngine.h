@@ -46,6 +46,8 @@ public:
     void endFrame();
     bool present();
 
+    bool wasLastFramePresented() const;
+
     VulkanWindow& getWindow();
     VulkanContext& getContext();
     VulkanSwapchain& getSwapchain();
@@ -61,7 +63,7 @@ private:
     void requireInitialized() const;
 
     FireEngineConfig config;
-
+    bool lastFramePresented = false;
     // Keep this declaration order. Destruction is in reverse order:
     // presenter, upload context, queue, frames, sync, swapchain,
     // context, then window.

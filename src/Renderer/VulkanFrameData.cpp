@@ -355,3 +355,19 @@ bool VulkanFrameData::consumeGpuTimeMs(double& milliseconds)
 
     return true;
 }
+
+void VulkanFrameData::resizeRenderTarget(
+    uint32_t width,
+    uint32_t height)
+{
+    if (recording || presentationRecording)
+    {
+        throw std::runtime_error(
+            "Cannot resize a frame while it is recording."
+        );
+    }
+
+    commandPool.reset();
+
+    renderTarget.resize(width, height);
+}

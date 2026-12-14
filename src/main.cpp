@@ -1,60 +1,38 @@
 
-#include "Renderer/VulkanWindow.h"
-#include "Renderer/VulkanContext.h"
-#include "Renderer/VulkanQueue.h"
-#include "Renderer/VulkanSwapchain.h"
-#include "Renderer/VulkanSync.h"
+#include "FireEngine.h"
+
 #include "Renderer/VulkanFrameData.h"
 #include "Renderer/VulkanCommandBuffer.h"
-#include "Renderer/VulkanPresenter.h"
-#include "Renderer/VulkanBuffer.h"
 #include "Renderer/VulkanBufferArena.h"
 #include "Renderer/VulkanStaticBufferArena.h"
 #include "Renderer/VulkanUploadContext.h"
 #include "Renderer/VulkanGraphicsPipeline.h"
 #include "Renderer/VulkanProfiler.h"
-#include "Renderer/RendererConfig.h"
 #include "Renderer/CubePushConstants.h"
+#include "Renderer/VulkanQueue.h"
+#include "Renderer/VulkanContext.h"
+#include "Renderer/VulkanWindow.h"
+#include "Renderer/VulkanSwapchain.h"
+#include "Renderer/Camera.h"
+#include "Renderer/CameraController.h"
+#include "Renderer/InspectorCameraController.h"
 
 #include <GLFW/glfw3.h>
-
 #include <glm/glm.hpp>
-#include <glm/gtc/matrix_transform.hpp>
 
 #include <iostream>
 #include <exception>
 #include <vector>
-#include <memory>
-#include <cstdint>
 #include <array>
+#include <cstdint>
 #include <chrono>
-#include <stdexcept>
 #include <cmath>
-#include <algorithm>
+#include <stdexcept>
 
 struct Vertex
 {
     float position[3];
     float color[3];
-};
-
-// Waits for the GPU before any resource declared earlier is destroyed.
-// Declared after all other renderer objects, so it is destroyed first
-// during stack unwinding (including when an exception escapes the loop).
-struct DeviceIdleGuard
-{
-    VkDevice device = VK_NULL_HANDLE;
-
-    explicit DeviceIdleGuard(VkDevice device) : device(device) {}
-
-    ~DeviceIdleGuard()
-    {
-        if (device != VK_NULL_HANDLE)
-            vkDeviceWaitIdle(device);
-    }
-
-    DeviceIdleGuard(const DeviceIdleGuard&) = delete;
-    DeviceIdleGuard& operator=(const DeviceIdleGuard&) = delete;
 };
 
 static double elapsedMilliseconds(
@@ -71,180 +49,55 @@ int main()
     try
     {
         // --------------------------------------------------
-        // 1. Initialize Vulkan
+        // 1. Initialize FireEngine
         // --------------------------------------------------
 
-        constexpr uint32_t WIDTH = 1280;
-        constexpr uint32_t HEIGHT = 720;
+        FireEngineConfig config{};
 
-        RendererConfig rendererConfig{};
-        rendererConfig.framesInFlight = 3;
+        config.window.width = 1280;
+        config.window.height = 720;
+        config.window.title = "FireEngine";
 
-        const uint32_t MAX_FRAMES_IN_FLIGHT =
-            rendererConfig.framesInFlight;
+        config.renderer.vsync = true;
 
-        constexpr VkDeviceSize DYNAMIC_VERTEX_BUFFER_SIZE =
-            64 * 1024;
+        config.renderer.framesInFlight = 3;
 
-        constexpr VkDeviceSize DYNAMIC_INDEX_BUFFER_SIZE =
-            64 * 1024;
+        config.dynamicVertexBufferSize = 64 * 1024;
+        config.dynamicIndexBufferSize = 64 * 1024;
+        config.uploadFramesInFlight = 3;
 
-        constexpr VkDeviceSize STATIC_VERTEX_BUFFER_SIZE =
-            64 * 1024;
+        FireEngine engine(config);
+        engine.initialize();
 
-        constexpr VkDeviceSize STATIC_INDEX_BUFFER_SIZE =
-            64 * 1024;
+        VulkanContext& context = engine.getContext();
+        VulkanQueue& queue = engine.getGraphicsQueue();
+        VulkanUploadContext& uploadContext = engine.getUploadContext();
+        VulkanWindow& window = engine.getWindow();
 
-        VulkanWindow window(WIDTH, HEIGHT, "FireEngine");
-        VulkanContext context(window);
-
-        VulkanSwapchain swapchain(context, window);
-
-        VulkanSync sync(
-            context,
-            MAX_FRAMES_IN_FLIGHT,
-            swapchain.getImageCount()
-        );
+        std::cout << "FireEngine initialized successfully!\n";
 
         // --------------------------------------------------
-        // 2. Create Frame Data
-        // --------------------------------------------------
-
-        std::vector<std::unique_ptr<VulkanFrameData>> frames;
-        frames.reserve(MAX_FRAMES_IN_FLIGHT);
-
-        for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i)
-        {
-            frames.push_back(
-                std::make_unique<VulkanFrameData>(
-                    context,
-                    WIDTH,
-                    HEIGHT,
-                    DYNAMIC_VERTEX_BUFFER_SIZE,
-                    DYNAMIC_INDEX_BUFFER_SIZE
-                )
-            );
-        }
-
-        // --------------------------------------------------
-        // 3. Create Queue and Upload Context
-        // --------------------------------------------------
-
-        VulkanQueue queue(context);
-
-        VulkanUploadContext uploadContext(
-            context,
-            queue,
-            3
-        );
-
-        // --------------------------------------------------
-        // 4. Deferred Destruction Test
-        // --------------------------------------------------
-
-        std::cout << "\n--- Deferred Destruction Test ---\n";
-
-        const size_t pendingBefore =
-            context.getPendingDeletionCount();
-
-        uint64_t testUploadValue = 0;
-
-        {
-            const uint8_t testData[256] = {};
-
-            VulkanBuffer testBuffer(
-                context,
-                sizeof(testData),
-                VK_BUFFER_USAGE_TRANSFER_DST_BIT
-            );
-
-            uploadContext.begin();
-
-            uploadContext.upload(
-                testData,
-                sizeof(testData),
-                testBuffer
-            );
-
-            testUploadValue = uploadContext.submit();
-
-            std::cout << "Upload submitted at timeline value: "
-                << testUploadValue << '\n';
-        }
-
-        const size_t pendingAfterDestroy =
-            context.getPendingDeletionCount();
-
-        std::cout << "Pending deletions after destruction: "
-            << pendingAfterDestroy << '\n';
-
-        context.collectGarbage(0);
-
-        const size_t pendingAfterEarlyCollection =
-            context.getPendingDeletionCount();
-
-        std::cout << "Pending deletions after early collection: "
-            << pendingAfterEarlyCollection << '\n';
-
-        queue.waitForValue(testUploadValue);
-
-        context.collectGarbage(queue.getCompletedValue());
-
-        const size_t pendingAfterCompletion =
-            context.getPendingDeletionCount();
-
-        std::cout << "Pending deletions after GPU completion: "
-            << pendingAfterCompletion << '\n';
-
-        if (
-            pendingAfterDestroy == pendingBefore + 1 &&
-            pendingAfterEarlyCollection == pendingAfterDestroy &&
-            pendingAfterCompletion == pendingBefore
-            )
-        {
-            std::cout << "Deferred destruction test PASSED!\n";
-        }
-        else
-        {
-            std::cout << "Deferred destruction test FAILED!\n";
-        }
-
-        std::cout << "--------------------------------\n\n";
-
-        // --------------------------------------------------
-        // 5. Cube Geometry - 8 Shared Vertices
+        // 2. Create Cube Geometry
         // --------------------------------------------------
 
         const std::vector<float> vertices = {
-            // Position                 Color
-            -0.5f, -0.5f, -0.5f,       1.0f, 0.0f, 0.0f,
-             0.5f, -0.5f, -0.5f,       0.0f, 1.0f, 0.0f,
-             0.5f,  0.5f, -0.5f,       0.0f, 0.0f, 1.0f,
-            -0.5f,  0.5f, -0.5f,       1.0f, 1.0f, 0.0f,
+            -0.5f, -0.5f, -0.5f,  1.0f, 0.0f, 0.0f,
+             0.5f, -0.5f, -0.5f,  0.0f, 1.0f, 0.0f,
+             0.5f,  0.5f, -0.5f,  0.0f, 0.0f, 1.0f,
+            -0.5f,  0.5f, -0.5f,  1.0f, 1.0f, 0.0f,
 
-            -0.5f, -0.5f,  0.5f,       1.0f, 0.0f, 1.0f,
-             0.5f, -0.5f,  0.5f,       0.0f, 1.0f, 1.0f,
-             0.5f,  0.5f,  0.5f,       1.0f, 1.0f, 1.0f,
-            -0.5f,  0.5f,  0.5f,       0.5f, 0.5f, 0.5f
+            -0.5f, -0.5f,  0.5f,  1.0f, 0.0f, 1.0f,
+             0.5f, -0.5f,  0.5f,  0.0f, 1.0f, 1.0f,
+             0.5f,  0.5f,  0.5f,  1.0f, 1.0f, 1.0f,
+            -0.5f,  0.5f,  0.5f,  0.5f, 0.5f, 0.5f
         };
 
         const std::vector<uint32_t> indices = {
-            // Back
             0, 2, 1, 0, 3, 2,
-
-            // Front
             4, 5, 6, 4, 6, 7,
-
-            // Left
             0, 4, 7, 0, 7, 3,
-
-            // Right
             1, 2, 6, 1, 6, 5,
-
-            // Bottom
             0, 1, 5, 0, 5, 4,
-
-            // Top
             3, 7, 6, 3, 6, 2
         };
 
@@ -257,28 +110,19 @@ int main()
         const VkDeviceSize indexDataSize =
             indices.size() * sizeof(uint32_t);
 
-        if (vertexDataSize > STATIC_VERTEX_BUFFER_SIZE)
+        constexpr VkDeviceSize STATIC_VERTEX_BUFFER_SIZE = 64 * 1024;
+        constexpr VkDeviceSize STATIC_INDEX_BUFFER_SIZE = 64 * 1024;
+
+        if (vertexDataSize > STATIC_VERTEX_BUFFER_SIZE ||
+            indexDataSize > STATIC_INDEX_BUFFER_SIZE)
         {
             throw std::runtime_error(
-                "Static vertex arena is too small."
+                "Static buffer arena is too small."
             );
         }
-
-        if (indexDataSize > STATIC_INDEX_BUFFER_SIZE)
-        {
-            throw std::runtime_error(
-                "Static index arena is too small."
-            );
-        }
-
-        std::cout << "Cube geometry created!\n";
-        std::cout << "Vertices: " << vertices.size() / 6 << '\n';
-        std::cout << "Indices: " << indices.size() << '\n';
-        std::cout << "Vertex data: " << vertexDataSize << " bytes\n";
-        std::cout << "Index data: " << indexDataSize << " bytes\n";
 
         // --------------------------------------------------
-        // 6. Create Device-Local Static Arenas
+        // 3. Create Static GPU Buffers
         // --------------------------------------------------
 
         VulkanStaticBufferArena staticVertexArena(
@@ -293,22 +137,20 @@ int main()
             VK_BUFFER_USAGE_INDEX_BUFFER_BIT
         );
 
-        const VulkanStaticBufferArena::Allocation staticVertexAllocation =
+        const auto staticVertexAllocation =
             staticVertexArena.allocate(
                 vertexDataSize,
                 alignof(Vertex)
             );
 
-        const VulkanStaticBufferArena::Allocation staticIndexAllocation =
+        const auto staticIndexAllocation =
             staticIndexArena.allocate(
                 indexDataSize,
                 alignof(uint32_t)
             );
 
-        std::cout << "Device-local static arenas created!\n";
-
         // --------------------------------------------------
-        // 7. Upload Geometry Asynchronously
+        // 4. Upload Geometry
         // --------------------------------------------------
 
         uploadContext.begin();
@@ -329,13 +171,15 @@ int main()
 
         const uint64_t uploadValue = uploadContext.submit();
 
-        std::cout << "Geometry upload submitted asynchronously.\n";
+        std::cout << "Geometry upload submitted.\n";
         std::cout << "Upload timeline value: "
             << uploadValue << '\n';
 
         // --------------------------------------------------
-        // 8. Create Graphics Pipeline
+        // 5. Create Graphics Pipeline
         // --------------------------------------------------
+
+        auto& frames = engine.getFrames();
 
         VulkanGraphicsPipeline graphicsPipeline(
             context,
@@ -346,46 +190,86 @@ int main()
         );
 
         // --------------------------------------------------
-        // 9. Camera / Projection
+        // 6. Create Cameras
         // --------------------------------------------------
 
         constexpr float CAMERA_FOV = 45.0f;
 
-        const float aspectRatio =
-            static_cast<float>(WIDTH) /
-            static_cast<float>(HEIGHT);
+        const VkExtent2D initialExtent =
+            engine.getSwapchain().getExtent();
 
-        glm::mat4 projection = glm::perspective(
-            glm::radians(CAMERA_FOV),
-            aspectRatio,
+        if (initialExtent.width == 0 ||
+            initialExtent.height == 0)
+        {
+            throw std::runtime_error(
+                "Swapchain has an invalid initial extent."
+            );
+        }
+
+        const float initialAspectRatio =
+            static_cast<float>(initialExtent.width) /
+            static_cast<float>(initialExtent.height);
+
+        // Player camera: free-fly movement.
+        Camera playerCamera;
+
+        playerCamera.setPosition({ 0.0f, 0.0f, 8.0f });
+        playerCamera.setTarget({ 0.0f, 0.0f, 0.0f });
+        playerCamera.setUp({ 0.0f, 1.0f, 0.0f });
+
+        playerCamera.setPerspective(
+            CAMERA_FOV,
+            initialAspectRatio,
             0.1f,
             1000.0f
         );
 
-        projection[1][1] *= -1.0f;
+        // Inspector camera: orbit around the scene origin.
+        Camera inspectorCamera;
 
-        // --------------------------------------------------
-        // 10. Initialize Presenter and Profiler
-        // --------------------------------------------------
+        inspectorCamera.setPosition({ 0.0f, 0.0f, 8.0f });
+        inspectorCamera.setTarget({ 0.0f, 0.0f, 0.0f });
+        inspectorCamera.setUp({ 0.0f, 1.0f, 0.0f });
 
-        VulkanPresenter presenter(
-            context,
-            window,
-            swapchain,
-            sync,
-            frames,
-            queue
+        inspectorCamera.setPerspective(
+            CAMERA_FOV,
+            initialAspectRatio,
+            0.1f,
+            1000.0f
         );
 
-        VulkanProfiler profiler;
+        CameraController playerController(
+            playerCamera,
+            window.getHandle()
+        );
 
-        DeviceIdleGuard deviceIdleGuard(context.getDevice());
+        InspectorCameraController inspectorController(
+            inspectorCamera,
+            window.getHandle(),
+            glm::vec3(0.0f)
+        );
 
-        std::cout << "FireEngine initialized successfully!\n";
+        // Start in Inspector mode.
+        bool inspectorMode = true;
+
+        // PlayerController captures the cursor in its constructor.
+        // Release it because Inspector mode is the default.
+        playerController.setMouseCaptured(false);
+        inspectorController.setEnabled(true);
+
+        Camera* activeCamera = &inspectorCamera;
+
+        // F1/F2 key edge detection.
+        bool previousF1State = false;
+        bool previousF2State = false;
 
         // --------------------------------------------------
-        // 11. Benchmark Configuration
+        // 7. Benchmark Configuration
         // --------------------------------------------------
+
+        VulkanProfiler profiler(
+            config.renderer.showPresentationFps
+        );
 
         const std::array<uint32_t, 5> cubeCounts = {
             1,
@@ -407,13 +291,32 @@ int main()
 
         uint32_t activeCubeCount = 1;
 
-        std::cout << "\n--- GPU Instancing Benchmark ---\n"
+        std::cout
+            << "\n--- GPU Instancing Benchmark ---\n"
             << "1 - 1 cube\n"
             << "2 - 100 cubes\n"
             << "3 - 1,000 cubes\n"
             << "4 - 10,000 cubes\n"
             << "5 - 100,000 cubes\n"
-            << "-------------------------------\n\n";
+            << "--------------------------------\n";
+
+        std::cout
+            << "\n--- Camera Modes ---\n"
+            << "F1 - Player camera\n"
+            << "F2 - Inspector camera (default)\n"
+            << "\n--- Player Camera ---\n"
+            << "WASD - Move\n"
+            << "Space / Ctrl - Up / Down\n"
+            << "Mouse - Look around\n"
+            << "Shift - Move faster\n"
+            << "Escape - Release / capture mouse\n"
+            << "Left click - Recapture mouse\n"
+            << "\n--- Inspector Camera ---\n"
+            << "Alt + Left Mouse - Orbit\n"
+            << "Alt + Middle Mouse - Pan\n"
+            << "Alt + Right Mouse - Dolly\n"
+            << "Mouse wheel - Zoom\n"
+            << "-----------------------\n";
 
         const VkClearColorValue clearColor = {
             { 0.02f, 0.03f, 0.08f, 1.0f }
@@ -422,16 +325,119 @@ int main()
         const auto startTime =
             std::chrono::steady_clock::now();
 
+        auto previousFrameTime = startTime;
+
         // --------------------------------------------------
-        // 12. Main Loop
+        // 8. Main Loop
         // --------------------------------------------------
 
-        while (!window.shouldClose())
+        while (engine.isRunning())
         {
-            window.pollEvents();
+            // --------------------------------------------------
+            // 8.1. Delta Time
+            // --------------------------------------------------
+
+            const auto currentFrameTime =
+                std::chrono::steady_clock::now();
+
+            const float deltaTime =
+                std::chrono::duration<float>(
+                    currentFrameTime - previousFrameTime
+                ).count();
+
+            previousFrameTime = currentFrameTime;
 
             // --------------------------------------------------
-            // 12.1. Benchmark Input
+            // 8.2. Camera Mode Switching
+            // --------------------------------------------------
+
+            const bool f1Down =
+                glfwGetKey(
+                    window.getHandle(),
+                    GLFW_KEY_F1
+                ) == GLFW_PRESS;
+
+            const bool f2Down =
+                glfwGetKey(
+                    window.getHandle(),
+                    GLFW_KEY_F2
+                ) == GLFW_PRESS;
+
+            // F1: switch to Player camera.
+            if (f1Down && !previousF1State)
+            {
+                inspectorMode = false;
+
+                inspectorController.setEnabled(false);
+                playerController.setMouseCaptured(true);
+
+                activeCamera = &playerCamera;
+
+                std::cout << "Player camera active.\n";
+            }
+
+            // F2: switch to Inspector camera.
+            if (f2Down && !previousF2State)
+            {
+                inspectorMode = true;
+
+                playerController.setMouseCaptured(false);
+                inspectorController.setEnabled(true);
+
+                activeCamera = &inspectorCamera;
+
+                std::cout << "Inspector camera active.\n";
+            }
+
+            previousF1State = f1Down;
+            previousF2State = f2Down;
+
+            // Update only the active camera controller.
+            if (inspectorMode)
+            {
+                inspectorController.update(deltaTime);
+            }
+            else
+            {
+                playerController.update(deltaTime);
+            }
+
+            // --------------------------------------------------
+            // 8.3. Begin Frame
+            // --------------------------------------------------
+
+            VulkanFrameData* frame = engine.beginFrame();
+
+            if (config.renderer.showPresentationFps &&
+                engine.wasLastFramePresented())
+            {
+                profiler.recordPresentedFrame();
+            }
+
+            if (!frame)
+                continue;
+
+            // --------------------------------------------------
+            // 8.4. Get Current Render Extent
+            // --------------------------------------------------
+
+            const VkExtent2D renderExtent =
+                engine.getSwapchain().getExtent();
+
+            if (renderExtent.width == 0 ||
+                renderExtent.height == 0)
+            {
+                continue;
+            }
+
+            const float aspectRatio =
+                static_cast<float>(renderExtent.width) /
+                static_cast<float>(renderExtent.height);
+
+            activeCamera->setAspectRatio(aspectRatio);
+
+            // --------------------------------------------------
+            // 8.5. Benchmark Input
             // --------------------------------------------------
 
             for (size_t i = 0; i < benchmarkKeys.size(); ++i)
@@ -454,16 +460,7 @@ int main()
             }
 
             // --------------------------------------------------
-            // 12.2. Presentation and FPS
-            // --------------------------------------------------
-
-            if (presenter.presentLatestCompletedFrame())
-            {
-                profiler.recordPresentedFrame();
-            }
-
-            // --------------------------------------------------
-            // 12.3. Collect Completed GPU Timing Results
+            // 8.6. Collect GPU Timing Results
             // --------------------------------------------------
 
             const uint64_t completedValue =
@@ -482,89 +479,39 @@ int main()
             }
 
             profiler.updateWindowTitle(window);
-
-            // --------------------------------------------------
-            // 12.4. Acquire a Reusable Frame
-            // --------------------------------------------------
-
-            VulkanFrameData* frame = presenter.beginFrame();
-
-            if (!frame)
-                continue;
-
             profiler.beginCpuFrame();
 
-            const auto currentTime =
+            // --------------------------------------------------
+            // 8.7. Calculate Instance Parameters
+            // --------------------------------------------------
+
+            const auto frameStart =
                 std::chrono::steady_clock::now();
 
             const float elapsedTime =
                 std::chrono::duration<float>(
-                    currentTime - startTime
+                    frameStart - startTime
                 ).count();
-
-            // --------------------------------------------------
-            // 12.5. Calculate GPU Instance Parameters
-            // --------------------------------------------------
-
-            const auto matrixStart =
-                std::chrono::steady_clock::now();
 
             constexpr float GRID_SPACING = 0.8f;
             constexpr float CUBE_SCALE = 0.65f;
 
-            const uint32_t gridWidth = std::min(
-                activeCubeCount,
+            const uint32_t gridWidth =
                 static_cast<uint32_t>(
                     std::ceil(
                         std::sqrt(
-                            static_cast<float>(activeCubeCount) *
-                            aspectRatio
+                            static_cast<float>(activeCubeCount)
                         )
                     )
-                    )
-            );
+                    );
 
             const uint32_t gridHeight =
                 (activeCubeCount + gridWidth - 1) / gridWidth;
 
-            const float halfGridWidth =
-                (static_cast<float>(gridWidth) - 1.0f) *
-                GRID_SPACING * 0.5f +
-                CUBE_SCALE * 0.5f;
-
-            const float halfGridHeight =
-                (static_cast<float>(gridHeight) - 1.0f) *
-                GRID_SPACING * 0.5f +
-                CUBE_SCALE * 0.5f;
-
-            const float halfFovRadians =
-                glm::radians(CAMERA_FOV) * 0.5f;
-
-            const float verticalDistance =
-                halfGridHeight / std::tan(halfFovRadians);
-
-            const float horizontalDistance =
-                halfGridWidth /
-                (std::tan(halfFovRadians) * aspectRatio);
-
-            const float cameraDistance =
-                std::max(
-                    8.0f,
-                    std::max(
-                        verticalDistance,
-                        horizontalDistance
-                    ) * 1.15f
-                );
-
-            const glm::mat4 view = glm::lookAt(
-                glm::vec3(0.0f, 0.0f, cameraDistance),
-                glm::vec3(0.0f),
-                glm::vec3(0.0f, 1.0f, 0.0f)
-            );
-
             CubePushConstants pushConstants{};
 
-            pushConstants.viewProjection = projection * view;
+            pushConstants.viewProjection =
+                activeCamera->getViewProjectionMatrix();
 
             pushConstants.grid = glm::vec4(
                 static_cast<float>(gridWidth),
@@ -580,15 +527,15 @@ int main()
                 0.0f
             );
 
-            const auto matrixEnd =
-                std::chrono::steady_clock::now();
-
             profiler.recordMatrixGenerationTime(
-                elapsedMilliseconds(matrixStart, matrixEnd)
+                elapsedMilliseconds(
+                    frameStart,
+                    std::chrono::steady_clock::now()
+                )
             );
 
             // --------------------------------------------------
-            // 12.6. Record Rendering Commands
+            // 8.8. Record Rendering Commands
             // --------------------------------------------------
 
             const auto recordingStart =
@@ -621,22 +568,32 @@ int main()
             );
 
             VkViewport viewport{};
-
             viewport.x = 0.0f;
             viewport.y = 0.0f;
-            viewport.width = static_cast<float>(WIDTH);
-            viewport.height = static_cast<float>(HEIGHT);
+            viewport.width =
+                static_cast<float>(renderExtent.width);
+            viewport.height =
+                static_cast<float>(renderExtent.height);
             viewport.minDepth = 0.0f;
             viewport.maxDepth = 1.0f;
 
-            vkCmdSetViewport(cmd, 0, 1, &viewport);
+            vkCmdSetViewport(
+                cmd,
+                0,
+                1,
+                &viewport
+            );
 
             VkRect2D scissor{};
-
             scissor.offset = { 0, 0 };
-            scissor.extent = { WIDTH, HEIGHT };
+            scissor.extent = renderExtent;
 
-            vkCmdSetScissor(cmd, 0, 1, &scissor);
+            vkCmdSetScissor(
+                cmd,
+                0,
+                1,
+                &scissor
+            );
 
             VkBuffer vertexBuffer =
                 staticVertexArena.getHandle();
@@ -670,38 +627,40 @@ int main()
 
             commandBuffer.endRendering();
 
-            frame->end();
-
             const auto recordingEnd =
                 std::chrono::steady_clock::now();
 
             profiler.recordCommandRecordingTime(
-                elapsedMilliseconds(recordingStart, recordingEnd)
+                elapsedMilliseconds(
+                    recordingStart,
+                    recordingEnd
+                )
             );
 
             // --------------------------------------------------
-            // 12.7. Submit Offscreen Rendering
+            // 8.9. Submit Frame Through FireEngine
             // --------------------------------------------------
 
             const auto submissionStart =
                 std::chrono::steady_clock::now();
 
-            presenter.submitFrame();
+            engine.endFrame();
 
             const auto submissionEnd =
                 std::chrono::steady_clock::now();
 
             profiler.recordSubmissionTime(
-                elapsedMilliseconds(submissionStart, submissionEnd)
+                elapsedMilliseconds(
+                    submissionStart,
+                    submissionEnd
+                )
             );
 
             profiler.recordRenderedFrame();
             profiler.endCpuFrame();
 
-            profiler.updateWindowTitle(window);
-
             // --------------------------------------------------
-            // 12.8. Resource Lifetime Tracking
+            // 8.10. Resource Lifetime Tracking
             // --------------------------------------------------
 
             const uint64_t frameValue =
@@ -713,26 +672,15 @@ int main()
             context.collectGarbage(
                 queue.getCompletedValue()
             );
+
+            profiler.updateWindowTitle(window);
         }
 
-        // --------------------------------------------------
-        // 13. Shutdown
-        // --------------------------------------------------
-
-        vkDeviceWaitIdle(context.getDevice());
-
-        context.collectGarbage(queue.getCompletedValue());
-
-        std::cout << "Vulkan device is idle. Safe to shut down.\n";
-
+        std::cout << "\nRender loop finished.\n";
         std::cout << "Last submitted timeline value: "
             << queue.getLastSubmittedValue() << '\n';
-
         std::cout << "Completed timeline value: "
             << queue.getCompletedValue() << '\n';
-
-        std::cout << "Pending buffer deletions: "
-            << context.getPendingDeletionCount() << '\n';
     }
     catch (const std::exception& e)
     {

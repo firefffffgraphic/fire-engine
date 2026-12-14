@@ -20,6 +20,8 @@ public:
     VulkanRenderTarget(const VulkanRenderTarget&) = delete;
     VulkanRenderTarget& operator=(const VulkanRenderTarget&) = delete;
 
+    void resize(uint32_t width, uint32_t height);
+
     VkImage getColorImage() const;
     VkImageView getColorImageView() const;
 
