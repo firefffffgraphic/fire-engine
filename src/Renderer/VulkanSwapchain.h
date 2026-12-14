@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <vulkan/vulkan.h>
@@ -13,7 +12,8 @@ class VulkanSwapchain
 public:
     VulkanSwapchain(
         VulkanContext& context,
-        VulkanWindow& window
+        VulkanWindow& window,
+        bool vsync = false
     );
 
     ~VulkanSwapchain();
@@ -40,11 +40,7 @@ public:
         uint32_t& imageIndex
     );
 
-    // Creates a replacement and returns the retired old swapchain.
-    // The returned handle must be destroyed later.
     VkSwapchainKHR recreate();
-
-    // Destroys a previously retired swapchain.
     void destroyRetired(VkSwapchainKHR retiredSwapchain);
 
 private:
@@ -66,6 +62,8 @@ private:
 private:
     VulkanContext& context;
     VulkanWindow& window;
+
+    bool vsync = false;
 
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
 

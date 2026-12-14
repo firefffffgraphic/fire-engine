@@ -511,8 +511,13 @@ bool VulkanPresenter::presentLatestCompletedFrame()
     return true;
 }
 
+
 void VulkanPresenter::recreateSwapchain()
 {
+    // ------------------------------------------------------------
+    // 1. Wait until the window has a valid framebuffer size.
+    // ------------------------------------------------------------
+
     int width = 0;
     int height = 0;
 
@@ -528,8 +533,27 @@ void VulkanPresenter::recreateSwapchain()
     if (window.shouldClose())
         return;
 
-    // Create the replacement swapchain and retain the old handle.
-    VkSwapchainKHR oldSwapchain = swapchain.recreate();
+    // ------------------------------------------------------------
+    // 2. Wait for all graphics submissions to finish.
+    // ------------------------------------------------------------
+
+    const uint64_t lastSubmittedValue =
+        queue.getLastSubmittedValue();
+
+    if (lastSubmittedValue > queue.getCompletedValue())
+    {
+        queue.waitForValue(lastSubmittedValue);
+    }
+
+    // All submitted rendering work has completed.
+    // Discard frames that belong to the previous swapchain generation.
+    pendingFrames.clear();
+
+    // ------------------------------------------------------------
+    // 3. Recreate the swapchain.
+    // ------------------------------------------------------------
+
+    const VkSwapchainKHR oldSwapchain = swapchain.recreate();
 
     if (oldSwapchain != VK_NULL_HANDLE)
     {
@@ -539,7 +563,10 @@ void VulkanPresenter::recreateSwapchain()
             });
     }
 
-    // Transfer ownership of the old presentation semaphores.
+    // ------------------------------------------------------------
+    // 4. Recreate swapchain synchronization resources.
+    // ------------------------------------------------------------
+
     std::vector<VkSemaphore> oldSemaphores =
         sync.recreateSwapchainResources(
             swapchain.getImageCount()
@@ -547,12 +574,14 @@ void VulkanPresenter::recreateSwapchain()
 
     if (oldSwapchain != VK_NULL_HANDLE)
     {
+        // Keep old presentation semaphores alive alongside
+        // their old swapchain until presentation retirement.
         retiredSwapchains.back().renderFinishedSemaphores =
             std::move(oldSemaphores);
     }
     else
     {
-        // Defensive cleanup for an unexpected initial recreation.
+        // Defensive cleanup if there is no previous swapchain.
         for (VkSemaphore semaphore : oldSemaphores)
         {
             if (semaphore != VK_NULL_HANDLE)
@@ -566,8 +595,31 @@ void VulkanPresenter::recreateSwapchain()
         }
     }
 
-    // A presentation on the replacement chain must complete
-    // before any accumulated retired chain can be destroyed.
+    // ------------------------------------------------------------
+    // 5. Resize every frame's offscreen render target.
+    // ------------------------------------------------------------
+
+    const VkExtent2D extent = swapchain.getExtent();
+
+    if (extent.width == 0 || extent.height == 0)
+    {
+        throw std::runtime_error(
+            "Recreated swapchain has an invalid extent."
+        );
+    }
+
+    for (auto& frame : frames)
+    {
+        frame->resizeRenderTarget(
+            extent.width,
+            extent.height
+        );
+    }
+
+    // ------------------------------------------------------------
+    // 6. Reset swapchain generation tracking.
+    // ------------------------------------------------------------
+
     ++swapchainGeneration;
 
     firstPresentationPending = false;

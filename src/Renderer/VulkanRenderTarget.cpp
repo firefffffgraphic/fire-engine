@@ -281,6 +281,7 @@ void VulkanRenderTarget::cleanup()
         depthImage = VK_NULL_HANDLE;
         depthAllocation = VK_NULL_HANDLE;
     }
+    initialized = false;
 }
 
 
@@ -331,4 +332,33 @@ bool VulkanRenderTarget::hasBeenInitialized() const
 void VulkanRenderTarget::markInitialized()
 {
     initialized = true;
+}
+
+void VulkanRenderTarget::resize(uint32_t newWidth, uint32_t newHeight)
+{
+    if (newWidth == 0 || newHeight == 0)
+    {
+        throw std::invalid_argument(
+            "Render target dimensions cannot be zero."
+        );
+    }
+
+    if (width == newWidth && height == newHeight)
+        return;
+
+    // The caller must ensure GPU work using this target has completed.
+    cleanup();
+
+    width = newWidth;
+    height = newHeight;
+
+    try
+    {
+        initialize();
+    }
+    catch (...)
+    {
+        cleanup();
+        throw;
+    }
 }

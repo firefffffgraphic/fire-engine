@@ -11,6 +11,7 @@ class VulkanProfiler
 {
 public:
     VulkanProfiler();
+    explicit VulkanProfiler(bool showPresentationFps = true);
 
     void beginCpuFrame();
     void endCpuFrame();
@@ -38,6 +39,7 @@ private:
 
     uint32_t renderedFrames = 0;
     uint32_t presentedFrames = 0;
+    bool showPresentationFps = true;
 
     double renderFps = 0.0;
     double presentFps = 0.0;

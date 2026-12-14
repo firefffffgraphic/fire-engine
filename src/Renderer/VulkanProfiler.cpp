@@ -14,6 +14,11 @@ VulkanProfiler::VulkanProfiler()
     titleUpdateTime = now;
 }
 
+VulkanProfiler::VulkanProfiler(bool showPresentationFps)
+    : showPresentationFps(showPresentationFps)
+{
+}
+
 double VulkanProfiler::smooth(
     double previous,
     double current
@@ -97,7 +102,11 @@ void VulkanProfiler::updateWindowTitle(VulkanWindow& window)
     if (fpsElapsed >= 0.5)
     {
         renderFps = static_cast<double>(renderedFrames) / fpsElapsed;
-        presentFps = static_cast<double>(presentedFrames) / fpsElapsed;
+
+        if (showPresentationFps)
+        {
+            presentFps = static_cast<double>(presentedFrames) / fpsElapsed;
+        }
 
         renderedFrames = 0;
         presentedFrames = 0;
@@ -119,13 +128,16 @@ void VulkanProfiler::updateWindowTitle(VulkanWindow& window)
     std::ostringstream title;
 
     title << std::fixed << std::setprecision(1);
-
     title << "FireEngine";
 
     if (hasFps)
     {
-        title << " | Render: " << renderFps
-            << " FPS | Present: " << presentFps << " FPS";
+        title << " | Render: " << renderFps << " FPS";
+
+        if (showPresentationFps)
+        {
+            title << " | Present: " << presentFps << " FPS";
+        }
     }
 
     if (hasCpuTime)

@@ -13,10 +13,12 @@
 
 VulkanSwapchain::VulkanSwapchain(
     VulkanContext& context,
-    VulkanWindow& window
+    VulkanWindow& window,
+    bool vsync
 )
     : context(context),
-    window(window)
+    window(window),
+    vsync(vsync)
 {
     create();
 }
@@ -426,7 +428,12 @@ VkPresentModeKHR VulkanSwapchain::choosePresentMode(
     const std::vector<VkPresentModeKHR>& modes
 ) const
 {
-    // Prefer immediate presentation (VSync disabled).
+    if (vsync)
+    {
+        std::cout << "Present mode: FIFO (VSync ON)\n";
+        return VK_PRESENT_MODE_FIFO_KHR;
+    }
+
     for (VkPresentModeKHR mode : modes)
     {
         if (mode == VK_PRESENT_MODE_IMMEDIATE_KHR)
@@ -436,8 +443,7 @@ VkPresentModeKHR VulkanSwapchain::choosePresentMode(
         }
     }
 
-    // Fall back to FIFO if immediate isn't supported.
-    std::cout << "Present mode: FIFO (VSync ON)\n";
+    std::cout << "Present mode: FIFO (VSync fallback)\n";
     return VK_PRESENT_MODE_FIFO_KHR;
 }
 
