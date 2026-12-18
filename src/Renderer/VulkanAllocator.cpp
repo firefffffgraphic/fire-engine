@@ -14,6 +14,7 @@ VulkanAllocator::VulkanAllocator(VulkanContext& context)
     createInfo.physicalDevice = context.getPhysicalDevice();
     createInfo.device = context.getDevice();
     createInfo.vulkanApiVersion = VK_API_VERSION_1_3;
+    createInfo.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
 
     VkResult result = vmaCreateAllocator(
         &createInfo,

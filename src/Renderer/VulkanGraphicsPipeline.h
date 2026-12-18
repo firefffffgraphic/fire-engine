@@ -13,6 +13,7 @@ public:
         VulkanContext& context,
         VkFormat colorFormat,
         VkFormat depthFormat,
+        VkDescriptorSetLayout descriptorSetLayout,
         const std::string& vertexShaderPath,
         const std::string& fragmentShaderPath
     );
@@ -34,7 +35,8 @@ private:
         VkShaderModule vertexShader,
         VkShaderModule fragmentShader,
         VkFormat colorFormat,
-        VkFormat depthFormat
+        VkFormat depthFormat,
+        VkDescriptorSetLayout descriptorSetLayout
     );
 
     VulkanContext& context;

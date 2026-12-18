@@ -39,6 +39,7 @@ add_executable(FireEngine
     src/Renderer/VulkanBuffer.cpp
     src/Renderer/VulkanUploadContext.cpp
     src/Renderer/VulkanGraphicsPipeline.cpp
+    src/Renderer/VulkanDescriptors.cpp
     src/Renderer/VulkanBufferArena.cpp
     src/Renderer/VulkanStaticBufferArena.cpp
     src/Renderer/VulkanProfiler.cpp 
@@ -46,7 +47,7 @@ add_executable(FireEngine
     src/Renderer/Camera.cpp
     src/Renderer/CameraController.cpp
     src/Renderer/InspectorCameraController.cpp
-)
+ "src/Renderer/FrameConstants.h")
 
 target_include_directories(FireEngine PRIVATE
     src

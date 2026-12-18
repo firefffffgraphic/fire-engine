@@ -7,6 +7,8 @@
 #include "VulkanCommandBuffer.h"
 #include "VulkanRenderTarget.h"
 #include "VulkanBufferArena.h"
+#include "VulkanBuffer.h"
+#include "FrameConstants.h"
 
 class VulkanContext;
 
@@ -27,6 +29,11 @@ public:
     VulkanFrameData& operator=(const VulkanFrameData&) = delete;
 
     void resizeRenderTarget(uint32_t width, uint32_t height);
+
+    // Update the CPU-written constants for this frame slot. The slot is
+    // only reused after its previous GPU submission has completed.
+    void writeFrameConstants(const FrameConstants& constants);
+    VkDeviceAddress getFrameConstantsDeviceAddress() const;
 
     void begin(uint64_t completedTimelineValue);
     void end();
@@ -66,6 +73,10 @@ private:
 
     VulkanBufferArena dynamicVertexArena;
     VulkanBufferArena dynamicIndexArena;
+
+    // One host-visible constants buffer per frame-in-flight slot.
+    VulkanBuffer frameConstantsBuffer;
+    VkDeviceAddress frameConstantsDeviceAddress = 0;
 
     VulkanCommandBuffer renderCommandBuffer;
     VulkanCommandBuffer presentCommandBuffer;

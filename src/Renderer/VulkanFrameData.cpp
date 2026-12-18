@@ -27,9 +27,23 @@ VulkanFrameData::VulkanFrameData(
         dynamicIndexCapacity,
         VK_BUFFER_USAGE_INDEX_BUFFER_BIT
     ),
+    frameConstantsBuffer(
+        context,
+        sizeof(FrameConstants),
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        VMA_MEMORY_USAGE_AUTO,
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
+        true
+    ),
     renderCommandBuffer(context, commandPool),
     presentCommandBuffer(context, commandPool)
 {
+    // Cache the address once. The buffer is not reallocated during the
+    // lifetime of this frame slot, so the address remains stable.
+    frameConstantsDeviceAddress =
+        frameConstantsBuffer.getDeviceAddress();
+
     // Get timestamp conversion information.
     VkPhysicalDeviceProperties properties{};
 
@@ -232,6 +246,28 @@ bool VulkanFrameData::isPresentationRecording() const
     return presentationRecording;
 }
 
+void VulkanFrameData::writeFrameConstants(
+    const FrameConstants& constants
+)
+{
+    frameConstantsBuffer.write(
+        &constants,
+        sizeof(FrameConstants)
+    );
+}
+
+VkDeviceAddress VulkanFrameData::getFrameConstantsDeviceAddress() const
+{
+    if (frameConstantsDeviceAddress == 0)
+    {
+        throw std::runtime_error(
+            "Frame constants buffer has no valid device address."
+        );
+    }
+
+    return frameConstantsDeviceAddress;
+}
+
 VulkanRenderTarget& VulkanFrameData::getRenderTarget()
 {
     return renderTarget;
@@ -269,6 +305,7 @@ void VulkanFrameData::markUsed(uint64_t timelineValue)
 
     dynamicVertexArena.markUsed(timelineValue);
     dynamicIndexArena.markUsed(timelineValue);
+    frameConstantsBuffer.markUsed(timelineValue);
 }
 
 uint64_t VulkanFrameData::getLastUseTimelineValue() const

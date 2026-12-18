@@ -461,3 +461,37 @@ VkBufferUsageFlags VulkanBuffer::getUsage() const
 {
     return usage;
 }
+
+VkDeviceAddress VulkanBuffer::getDeviceAddress() const
+{
+    if (buffer == VK_NULL_HANDLE)
+    {
+        throw std::runtime_error(
+            "Cannot query the device address of a null Vulkan buffer."
+        );
+    }
+
+    if ((usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) == 0)
+    {
+        throw std::runtime_error(
+            "VulkanBuffer was not created with "
+            "VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT."
+        );
+    }
+
+    VkBufferDeviceAddressInfo addressInfo{};
+    addressInfo.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+    addressInfo.buffer = buffer;
+
+    const VkDeviceAddress address =
+        vkGetBufferDeviceAddress(context.getDevice(), &addressInfo);
+
+    if (address == 0)
+    {
+        throw std::runtime_error(
+            "vkGetBufferDeviceAddress returned a null device address."
+        );
+    }
+
+    return address;
+}
