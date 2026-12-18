@@ -13,6 +13,7 @@ VulkanGraphicsPipeline::VulkanGraphicsPipeline(
     VulkanContext& context,
     VkFormat colorFormat,
     VkFormat depthFormat,
+    VkDescriptorSetLayout descriptorSetLayout,
     const std::string& vertexShaderPath,
     const std::string& fragmentShaderPath
 )
@@ -30,7 +31,8 @@ VulkanGraphicsPipeline::VulkanGraphicsPipeline(
             vertexShader,
             fragmentShader,
             colorFormat,
-            depthFormat
+            depthFormat,
+            descriptorSetLayout
         );
     }
     catch (...)
@@ -113,7 +115,8 @@ void VulkanGraphicsPipeline::createPipeline(
     VkShaderModule vertexShader,
     VkShaderModule fragmentShader,
     VkFormat colorFormat,
-    VkFormat depthFormat
+    VkFormat depthFormat,
+    VkDescriptorSetLayout descriptorSetLayout
 )
 {
     VkDevice device = context.getDevice();
@@ -124,12 +127,15 @@ void VulkanGraphicsPipeline::createPipeline(
 
     VkPushConstantRange pushConstantRange{};
 
-    pushConstantRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    pushConstantRange.stageFlags =
+        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     pushConstantRange.offset = 0;
     pushConstantRange.size = sizeof(CubePushConstants);
 
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &descriptorSetLayout;
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges = &pushConstantRange;
 

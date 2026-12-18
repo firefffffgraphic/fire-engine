@@ -7,8 +7,10 @@
 #include "Renderer/VulkanStaticBufferArena.h"
 #include "Renderer/VulkanUploadContext.h"
 #include "Renderer/VulkanGraphicsPipeline.h"
+#include "Renderer/VulkanDescriptors.h"
 #include "Renderer/VulkanProfiler.h"
 #include "Renderer/CubePushConstants.h"
+#include "Renderer/FrameConstants.h"
 #include "Renderer/VulkanQueue.h"
 #include "Renderer/VulkanContext.h"
 #include "Renderer/VulkanWindow.h"
@@ -74,6 +76,9 @@ int main()
         VulkanUploadContext& uploadContext = engine.getUploadContext();
         VulkanWindow& window = engine.getWindow();
 
+        // Global bindless texture descriptor set.
+        VulkanDescriptors descriptors(context, 4096);
+
         std::cout << "FireEngine initialized successfully!\n";
 
         // --------------------------------------------------
@@ -102,7 +107,7 @@ int main()
         };
 
         static_assert(sizeof(Vertex) == sizeof(float) * 6);
-        static_assert(sizeof(CubePushConstants) == 96);
+        static_assert(sizeof(CubePushConstants) == 48);
 
         const VkDeviceSize vertexDataSize =
             vertices.size() * sizeof(float);
@@ -185,6 +190,7 @@ int main()
             context,
             frames[0]->getRenderTarget().getColorFormat(),
             frames[0]->getRenderTarget().getDepthFormat(),
+            descriptors.getLayout(),
             "shaders/compiled/cube.vert.spv",
             "shaders/compiled/cube.frag.spv"
         );
@@ -508,10 +514,37 @@ int main()
             const uint32_t gridHeight =
                 (activeCubeCount + gridWidth - 1) / gridWidth;
 
+            FrameConstants frameConstants{};
+
+            frameConstants.viewProjection =
+                activeCamera->getViewProjectionMatrix();
+
+            frameConstants.cameraPosition = glm::vec4(
+                activeCamera->getPosition(),
+                1.0f
+            );
+
+            frameConstants.frameData = glm::vec4(
+                elapsedTime,
+                deltaTime,
+                0.0f,
+                0.0f
+            );
+
+            // Each frame slot owns its own constants buffer. Its previous
+            // GPU use has completed before beginFrame() returns this slot.
+            frame->writeFrameConstants(frameConstants);
+
             CubePushConstants pushConstants{};
 
-            pushConstants.viewProjection =
-                activeCamera->getViewProjectionMatrix();
+            pushConstants.frameConstantsAddress =
+                static_cast<uint64_t>(
+                    frame->getFrameConstantsDeviceAddress()
+                );
+
+            // UINT32_MAX selects the shader fallback until a real texture is
+            // registered. Replace this with descriptors.addTexture(...) index.
+            pushConstants.materialIndex = UINT32_MAX;
 
             pushConstants.grid = glm::vec4(
                 static_cast<float>(gridWidth),
@@ -558,10 +591,12 @@ int main()
                 graphicsPipeline.getHandle()
             );
 
+            descriptors.bind(cmd, graphicsPipeline.getLayout());
+
             vkCmdPushConstants(
                 cmd,
                 graphicsPipeline.getLayout(),
-                VK_SHADER_STAGE_VERTEX_BIT,
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                 0,
                 sizeof(CubePushConstants),
                 &pushConstants
@@ -669,9 +704,11 @@ int main()
             staticVertexArena.markUsed(frameValue);
             staticIndexArena.markUsed(frameValue);
 
-            context.collectGarbage(
-                queue.getCompletedValue()
-            );
+            const uint64_t completedTimelineValue =
+                queue.getCompletedValue();
+
+            descriptors.collectGarbage(completedTimelineValue);
+            context.collectGarbage(completedTimelineValue);
 
             profiler.updateWindowTitle(window);
         }

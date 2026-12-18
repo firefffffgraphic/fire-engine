@@ -61,6 +61,7 @@ public:
     VmaAllocation getAllocation() const;
     VkDeviceSize getSize() const;
     VkBufferUsageFlags getUsage() const;
+    VkDeviceAddress getDeviceAddress() const;
 
 private:
     void validateRange(VkDeviceSize size, VkDeviceSize offset) const;

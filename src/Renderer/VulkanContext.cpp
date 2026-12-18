@@ -89,12 +89,25 @@ void VulkanContext::initialize(VulkanWindow& window)
     // 3. Select Physical Device
     // --------------------------------------------------
 
+    // Core Vulkan 1.0 features. Buffer device addresses are 64-bit in
+    // shaders, so shaderInt64 must also be enabled.
+    VkPhysicalDeviceFeatures enabledFeatures{};
+    enabledFeatures.shaderInt64 = VK_TRUE;
+
     VkPhysicalDeviceVulkan12Features features12{};
 
     features12.sType =
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
 
     features12.timelineSemaphore = VK_TRUE;
+    features12.bufferDeviceAddress = VK_TRUE;
+
+    // Bindless sampled-image descriptor array support.
+    features12.descriptorIndexing = VK_TRUE;
+    features12.runtimeDescriptorArray = VK_TRUE;
+    features12.descriptorBindingPartiallyBound = VK_TRUE;
+    features12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+    features12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
 
     VkPhysicalDeviceVulkan13Features features13{};
 
@@ -109,6 +122,7 @@ void VulkanContext::initialize(VulkanWindow& window)
     auto physicalDeviceResult = deviceSelector
         .set_surface(surface)
         .set_minimum_version(1, 3)
+        .set_required_features(enabledFeatures)
         .set_required_features_13(features13)
         .set_required_features_12(features12)
         .select();
