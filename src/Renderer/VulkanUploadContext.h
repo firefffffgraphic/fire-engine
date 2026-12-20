@@ -1,3 +1,4 @@
+
 #pragma once
 
 #include <vulkan/vulkan.h>
@@ -33,6 +34,17 @@ public:
         VkDeviceSize size,
         VulkanBuffer& destination,
         VkDeviceSize destinationOffset = 0
+    );
+
+    // Uploads mip level zero and generates the remaining mip levels.
+    // The complete image is transitioned to SHADER_READ_ONLY_OPTIMAL.
+    void uploadImage(
+        const void* data,
+        VkDeviceSize size,
+        VkImage destination,
+        VkExtent3D extent,
+        uint32_t mipLevels,
+        VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT
     );
 
     uint64_t submit();

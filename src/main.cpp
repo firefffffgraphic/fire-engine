@@ -3,39 +3,36 @@
 
 #include "Renderer/VulkanFrameData.h"
 #include "Renderer/VulkanCommandBuffer.h"
-#include "Renderer/VulkanBufferArena.h"
-#include "Renderer/VulkanStaticBufferArena.h"
-#include "Renderer/VulkanUploadContext.h"
 #include "Renderer/VulkanGraphicsPipeline.h"
 #include "Renderer/VulkanDescriptors.h"
 #include "Renderer/VulkanProfiler.h"
-#include "Renderer/CubePushConstants.h"
 #include "Renderer/FrameConstants.h"
+#include "Renderer/MeshPushConstants.h"
 #include "Renderer/VulkanQueue.h"
 #include "Renderer/VulkanContext.h"
 #include "Renderer/VulkanWindow.h"
 #include "Renderer/VulkanSwapchain.h"
+#include "Renderer/VulkanStaticBufferArena.h"
+#include "Renderer/VulkanUploadContext.h"
+#include "Renderer/VulkanMesh.h"
 #include "Renderer/Camera.h"
 #include "Renderer/CameraController.h"
 #include "Renderer/InspectorCameraController.h"
+#include "Renderer/Material.h"
+#include "Renderer/VulkanTexture.h"
+#include "Renderer/MaterialManager.h"
+#include "Renderer/ImageLoader.h"
 
 #include <GLFW/glfw3.h>
+
 #include <glm/glm.hpp>
 
+#include <algorithm>
 #include <iostream>
 #include <exception>
-#include <vector>
-#include <array>
-#include <cstdint>
 #include <chrono>
-#include <cmath>
 #include <stdexcept>
-
-struct Vertex
-{
-    float position[3];
-    float color[3];
-};
+#include <cstdint>
 
 static double elapsedMilliseconds(
     std::chrono::steady_clock::time_point start,
@@ -58,10 +55,9 @@ int main()
 
         config.window.width = 1280;
         config.window.height = 720;
-        config.window.title = "FireEngine";
+        config.window.title = "FireEngine - GMesh Test";
 
         config.renderer.vsync = false;
-
         config.renderer.framesInFlight = 3;
 
         config.dynamicVertexBufferSize = 64 * 1024;
@@ -73,130 +69,211 @@ int main()
 
         VulkanContext& context = engine.getContext();
         VulkanQueue& queue = engine.getGraphicsQueue();
-        VulkanUploadContext& uploadContext = engine.getUploadContext();
         VulkanWindow& window = engine.getWindow();
 
-        // Global bindless texture descriptor set.
-        VulkanDescriptors descriptors(context, 4096);
+        VulkanUploadContext& uploadContext =
+            engine.getUploadContext();
+
+        auto& frames = engine.getFrames();
 
         std::cout << "FireEngine initialized successfully!\n";
 
         // --------------------------------------------------
-        // 2. Create Cube Geometry
+        // 2. Create static mesh arena
         // --------------------------------------------------
 
-        const std::vector<float> vertices = {
-            -0.5f, -0.5f, -0.5f,  1.0f, 0.0f, 0.0f,
-             0.5f, -0.5f, -0.5f,  0.0f, 1.0f, 0.0f,
-             0.5f,  0.5f, -0.5f,  0.0f, 0.0f, 1.0f,
-            -0.5f,  0.5f, -0.5f,  1.0f, 1.0f, 0.0f,
+        constexpr VkDeviceSize MESH_ARENA_SIZE =
+            64ull * 1024ull * 1024ull;
 
-            -0.5f, -0.5f,  0.5f,  1.0f, 0.0f, 1.0f,
-             0.5f, -0.5f,  0.5f,  0.0f, 1.0f, 1.0f,
-             0.5f,  0.5f,  0.5f,  1.0f, 1.0f, 1.0f,
-            -0.5f,  0.5f,  0.5f,  0.5f, 0.5f, 0.5f
-        };
-
-        const std::vector<uint32_t> indices = {
-            0, 2, 1, 0, 3, 2,
-            4, 5, 6, 4, 6, 7,
-            0, 4, 7, 0, 7, 3,
-            1, 2, 6, 1, 6, 5,
-            0, 1, 5, 0, 5, 4,
-            3, 7, 6, 3, 6, 2
-        };
-
-        static_assert(sizeof(Vertex) == sizeof(float) * 6);
-        static_assert(sizeof(CubePushConstants) == 48);
-
-        const VkDeviceSize vertexDataSize =
-            vertices.size() * sizeof(float);
-
-        const VkDeviceSize indexDataSize =
-            indices.size() * sizeof(uint32_t);
-
-        constexpr VkDeviceSize STATIC_VERTEX_BUFFER_SIZE = 64 * 1024;
-        constexpr VkDeviceSize STATIC_INDEX_BUFFER_SIZE = 64 * 1024;
-
-        if (vertexDataSize > STATIC_VERTEX_BUFFER_SIZE ||
-            indexDataSize > STATIC_INDEX_BUFFER_SIZE)
-        {
-            throw std::runtime_error(
-                "Static buffer arena is too small."
-            );
-        }
-
-        // --------------------------------------------------
-        // 3. Create Static GPU Buffers
-        // --------------------------------------------------
-
-        VulkanStaticBufferArena staticVertexArena(
+        VulkanStaticBufferArena meshArena(
             context,
-            STATIC_VERTEX_BUFFER_SIZE,
-            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
-        );
-
-        VulkanStaticBufferArena staticIndexArena(
-            context,
-            STATIC_INDEX_BUFFER_SIZE,
+            MESH_ARENA_SIZE,
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
             VK_BUFFER_USAGE_INDEX_BUFFER_BIT
         );
 
-        const auto staticVertexAllocation =
-            staticVertexArena.allocate(
-                vertexDataSize,
-                alignof(Vertex)
-            );
-
-        const auto staticIndexAllocation =
-            staticIndexArena.allocate(
-                indexDataSize,
-                alignof(uint32_t)
-            );
-
         // --------------------------------------------------
-        // 4. Upload Geometry
+        // 3. Load GMesh
         // --------------------------------------------------
+
+        VulkanMesh mesh;
 
         uploadContext.begin();
 
-        staticVertexArena.upload(
-            uploadContext,
-            staticVertexAllocation,
-            vertices.data(),
-            vertexDataSize
-        );
+        if (!mesh.load(
+            "assets/models/model.gmesh",
+            meshArena,
+            uploadContext))
+        {
+            throw std::runtime_error(
+                "Failed to load GMesh model."
+            );
+        }
 
-        staticIndexArena.upload(
-            uploadContext,
-            staticIndexAllocation,
-            indices.data(),
-            indexDataSize
-        );
+        const uint64_t uploadValue =
+            uploadContext.submit();
 
-        const uint64_t uploadValue = uploadContext.submit();
+        // Wait for the upload before using the mesh.
+        queue.waitForValue(uploadValue);
 
-        std::cout << "Geometry upload submitted.\n";
-        std::cout << "Upload timeline value: "
-            << uploadValue << '\n';
+        const gmesh::View& meshView =
+            mesh.getView();
+
+        const auto& meshAllocation =
+            mesh.getAllocation();
+
+        std::cout << "\nGMesh loaded successfully.\n";
+        std::cout << "Meshes: "
+            << meshView.header->meshCount << '\n';
+        std::cout << "Submeshes: "
+            << meshView.header->submeshCount << '\n';
+        std::cout << "Vertices: "
+            << meshView.header->vertexCount << '\n';
+        std::cout << "GPU data size: "
+            << meshView.header->dataSize
+            << " bytes\n";
 
         // --------------------------------------------------
-        // 5. Create Graphics Pipeline
+        // 4. Create descriptors and material storage
         // --------------------------------------------------
 
-        auto& frames = engine.getFrames();
+        VulkanDescriptors descriptors(context, 4096);
+
+        // Separate storage-buffer arena for GPU materials.
+        VulkanStaticBufferArena materialArena(
+            context,
+            1024 * 1024,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+        );
+
+        MaterialManager materialManager(
+            materialArena,
+            uploadContext
+        );
+
+        // GMesh stores material indices in its submeshes.
+        // Create enough entries so those indices remain valid.
+        uint32_t requiredMaterialCount = 1;
+
+        for (uint32_t i = 0;
+            i < meshView.header->submeshCount;
+            ++i)
+        {
+            const uint32_t index =
+                meshView.submeshes[i].material;
+
+            if (index != gmesh::kInvalidIndex)
+                requiredMaterialCount =
+                std::max(requiredMaterialCount, index + 1);
+        }
+
+        // --------------------------------------------------
+        // Create a temporary 1x1 green base-color texture
+        // --------------------------------------------------
+
+        const uint8_t greenPixel[] =
+        {
+            0,   // R
+            255, // G
+            0,   // B
+            255  // A
+        };
+
+        auto greenTexture = std::make_shared<VulkanTexture>(
+            context,
+            descriptors,
+            1,
+            1,
+            TextureFiltering::Nearest,
+            TextureColorSpace::SRGB
+        );
+
+        // VulkanTexture::upload() begins and submits its own upload.
+        const uint64_t textureUploadValue =
+            greenTexture->upload(
+                uploadContext,
+                greenPixel,
+                sizeof(greenPixel)
+            );
+
+        queue.waitForValue(textureUploadValue);
+
+        // --------------------------------------------------
+// Load base-color texture from disk
+// --------------------------------------------------
+
+        ImageData baseColorImage =
+            ImageLoader::loadRGBA8(
+                "assets/textures/basecolor.png"
+            );
+
+        auto baseColorTexture = std::make_shared<VulkanTexture>(
+            context,
+            descriptors,
+            baseColorImage.width,
+            baseColorImage.height,
+            TextureFiltering::Linear,
+            TextureColorSpace::SRGB
+        );
+
+        const uint64_t basetextureUploadValue =
+            baseColorTexture->upload(
+                uploadContext,
+                baseColorImage.pixels.data(),
+                baseColorImage.pixels.size()
+            );
+
+        queue.waitForValue(basetextureUploadValue);
+
+        // --------------------------------------------------
+        // Create materials
+        // --------------------------------------------------
+
+        for (uint32_t i = 0; i < requiredMaterialCount; ++i)
+        {
+            Material material;
+
+            material.baseColorFactor = glm::vec4(1.0f);
+            material.baseColorTexture = baseColorTexture;
+
+            materialManager.addMaterial(std::move(material));
+        }
+
+        // Upload the material array.
+        const uint64_t materialUploadValue =
+            materialManager.upload();
+
+        queue.waitForValue(materialUploadValue);
+
+        // Bind the material storage buffer at descriptor binding 1.
+        descriptors.setMaterialBuffer(
+            materialManager.getDescriptorInfo()
+        );
+
+        // --------------------------------------------------
+        // 5. Create graphics pipeline
+        // --------------------------------------------------
 
         VulkanGraphicsPipeline graphicsPipeline(
             context,
             frames[0]->getRenderTarget().getColorFormat(),
             frames[0]->getRenderTarget().getDepthFormat(),
             descriptors.getLayout(),
-            "shaders/compiled/cube.vert.spv",
-            "shaders/compiled/cube.frag.spv"
+            "shaders/compiled/model.vert.spv",
+            "shaders/compiled/model.frag.spv"
         );
 
+        std::cout << "GMesh pipeline created.\n";
+
         // --------------------------------------------------
-        // 6. Create Cameras
+        // 6. Model transform
+        // --------------------------------------------------
+
+        const glm::mat4 modelMatrix =
+            mesh.getDefaultModelMatrix();
+
+        // --------------------------------------------------
+        // 7. Create cameras
         // --------------------------------------------------
 
         constexpr float CAMERA_FOV = 45.0f;
@@ -216,7 +293,6 @@ int main()
             static_cast<float>(initialExtent.width) /
             static_cast<float>(initialExtent.height);
 
-        // Player camera: free-fly movement.
         Camera playerCamera;
 
         playerCamera.setPosition({ 0.0f, 0.0f, 8.0f });
@@ -230,7 +306,6 @@ int main()
             1000.0f
         );
 
-        // Inspector camera: orbit around the scene origin.
         Camera inspectorCamera;
 
         inspectorCamera.setPosition({ 0.0f, 0.0f, 8.0f });
@@ -255,76 +330,42 @@ int main()
             glm::vec3(0.0f)
         );
 
-        // Start in Inspector mode.
         bool inspectorMode = true;
 
-        // PlayerController captures the cursor in its constructor.
-        // Release it because Inspector mode is the default.
         playerController.setMouseCaptured(false);
         inspectorController.setEnabled(true);
 
         Camera* activeCamera = &inspectorCamera;
 
-        // F1/F2 key edge detection.
         bool previousF1State = false;
         bool previousF2State = false;
 
         // --------------------------------------------------
-        // 7. Benchmark Configuration
+        // 8. Profiler
         // --------------------------------------------------
 
         VulkanProfiler profiler(
             config.renderer.showPresentationFps
         );
 
-        const std::array<uint32_t, 5> cubeCounts = {
-            1,
-            100,
-            1000,
-            10000,
-            100000
-        };
-
-        const std::array<int, 5> benchmarkKeys = {
-            GLFW_KEY_1,
-            GLFW_KEY_2,
-            GLFW_KEY_3,
-            GLFW_KEY_4,
-            GLFW_KEY_5
-        };
-
-        std::array<bool, 5> previousKeyStates{};
-
-        uint32_t activeCubeCount = 1;
-
-        std::cout
-            << "\n--- GPU Instancing Benchmark ---\n"
-            << "1 - 1 cube\n"
-            << "2 - 100 cubes\n"
-            << "3 - 1,000 cubes\n"
-            << "4 - 10,000 cubes\n"
-            << "5 - 100,000 cubes\n"
-            << "--------------------------------\n";
-
         std::cout
             << "\n--- Camera Modes ---\n"
             << "F1 - Player camera\n"
-            << "F2 - Inspector camera (default)\n"
-            << "\n--- Player Camera ---\n"
+            << "F2 - Inspector camera\n"
             << "WASD - Move\n"
             << "Space / Ctrl - Up / Down\n"
             << "Mouse - Look around\n"
             << "Shift - Move faster\n"
             << "Escape - Release / capture mouse\n"
             << "Left click - Recapture mouse\n"
-            << "\n--- Inspector Camera ---\n"
             << "Alt + Left Mouse - Orbit\n"
             << "Alt + Middle Mouse - Pan\n"
             << "Alt + Right Mouse - Dolly\n"
             << "Mouse wheel - Zoom\n"
             << "-----------------------\n";
 
-        const VkClearColorValue clearColor = {
+        const VkClearColorValue clearColor =
+        {
             { 0.02f, 0.03f, 0.08f, 1.0f }
         };
 
@@ -334,13 +375,13 @@ int main()
         auto previousFrameTime = startTime;
 
         // --------------------------------------------------
-        // 8. Main Loop
+        // 9. Main loop
         // --------------------------------------------------
 
         while (engine.isRunning())
         {
             // --------------------------------------------------
-            // 8.1. Delta Time
+            // Delta time
             // --------------------------------------------------
 
             const auto currentFrameTime =
@@ -354,7 +395,7 @@ int main()
             previousFrameTime = currentFrameTime;
 
             // --------------------------------------------------
-            // 8.2. Camera Mode Switching
+            // Camera mode switching
             // --------------------------------------------------
 
             const bool f1Down =
@@ -369,7 +410,6 @@ int main()
                     GLFW_KEY_F2
                 ) == GLFW_PRESS;
 
-            // F1: switch to Player camera.
             if (f1Down && !previousF1State)
             {
                 inspectorMode = false;
@@ -382,7 +422,6 @@ int main()
                 std::cout << "Player camera active.\n";
             }
 
-            // F2: switch to Inspector camera.
             if (f2Down && !previousF2State)
             {
                 inspectorMode = true;
@@ -398,18 +437,13 @@ int main()
             previousF1State = f1Down;
             previousF2State = f2Down;
 
-            // Update only the active camera controller.
             if (inspectorMode)
-            {
                 inspectorController.update(deltaTime);
-            }
             else
-            {
                 playerController.update(deltaTime);
-            }
 
             // --------------------------------------------------
-            // 8.3. Begin Frame
+            // Begin frame
             // --------------------------------------------------
 
             VulkanFrameData* frame = engine.beginFrame();
@@ -424,7 +458,7 @@ int main()
                 continue;
 
             // --------------------------------------------------
-            // 8.4. Get Current Render Extent
+            // Render extent
             // --------------------------------------------------
 
             const VkExtent2D renderExtent =
@@ -443,30 +477,7 @@ int main()
             activeCamera->setAspectRatio(aspectRatio);
 
             // --------------------------------------------------
-            // 8.5. Benchmark Input
-            // --------------------------------------------------
-
-            for (size_t i = 0; i < benchmarkKeys.size(); ++i)
-            {
-                const bool keyDown =
-                    glfwGetKey(
-                        window.getHandle(),
-                        benchmarkKeys[i]
-                    ) == GLFW_PRESS;
-
-                if (keyDown && !previousKeyStates[i])
-                {
-                    activeCubeCount = cubeCounts[i];
-
-                    std::cout << "Benchmark cube count: "
-                        << activeCubeCount << '\n';
-                }
-
-                previousKeyStates[i] = keyDown;
-            }
-
-            // --------------------------------------------------
-            // 8.6. Collect GPU Timing Results
+            // GPU timing
             // --------------------------------------------------
 
             const uint64_t completedValue =
@@ -488,7 +499,7 @@ int main()
             profiler.beginCpuFrame();
 
             // --------------------------------------------------
-            // 8.7. Calculate Instance Parameters
+            // Frame constants
             // --------------------------------------------------
 
             const auto frameStart =
@@ -498,21 +509,6 @@ int main()
                 std::chrono::duration<float>(
                     frameStart - startTime
                 ).count();
-
-            constexpr float GRID_SPACING = 0.8f;
-            constexpr float CUBE_SCALE = 0.65f;
-
-            const uint32_t gridWidth =
-                static_cast<uint32_t>(
-                    std::ceil(
-                        std::sqrt(
-                            static_cast<float>(activeCubeCount)
-                        )
-                    )
-                    );
-
-            const uint32_t gridHeight =
-                (activeCubeCount + gridWidth - 1) / gridWidth;
 
             FrameConstants frameConstants{};
 
@@ -531,34 +527,7 @@ int main()
                 0.0f
             );
 
-            // Each frame slot owns its own constants buffer. Its previous
-            // GPU use has completed before beginFrame() returns this slot.
             frame->writeFrameConstants(frameConstants);
-
-            CubePushConstants pushConstants{};
-
-            pushConstants.frameConstantsAddress =
-                static_cast<uint64_t>(
-                    frame->getFrameConstantsDeviceAddress()
-                );
-
-            // UINT32_MAX selects the shader fallback until a real texture is
-            // registered. Replace this with descriptors.addTexture(...) index.
-            pushConstants.materialIndex = UINT32_MAX;
-
-            pushConstants.grid = glm::vec4(
-                static_cast<float>(gridWidth),
-                static_cast<float>(gridHeight),
-                GRID_SPACING,
-                CUBE_SCALE
-            );
-
-            pushConstants.animation = glm::vec4(
-                elapsedTime,
-                0.5f,
-                0.0f,
-                0.0f
-            );
 
             profiler.recordMatrixGenerationTime(
                 elapsedMilliseconds(
@@ -568,7 +537,7 @@ int main()
             );
 
             // --------------------------------------------------
-            // 8.8. Record Rendering Commands
+            // Record rendering commands
             // --------------------------------------------------
 
             const auto recordingStart =
@@ -591,18 +560,13 @@ int main()
                 graphicsPipeline.getHandle()
             );
 
-            descriptors.bind(cmd, graphicsPipeline.getLayout());
-
-            vkCmdPushConstants(
+            descriptors.bind(
                 cmd,
-                graphicsPipeline.getLayout(),
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                0,
-                sizeof(CubePushConstants),
-                &pushConstants
+                graphicsPipeline.getLayout()
             );
 
             VkViewport viewport{};
+
             viewport.x = 0.0f;
             viewport.y = 0.0f;
             viewport.width =
@@ -620,6 +584,7 @@ int main()
             );
 
             VkRect2D scissor{};
+
             scissor.offset = { 0, 0 };
             scissor.extent = renderExtent;
 
@@ -630,35 +595,119 @@ int main()
                 &scissor
             );
 
-            VkBuffer vertexBuffer =
-                staticVertexArena.getHandle();
+            // --------------------------------------------------
+            // Bind GMesh vertex buffer
+            // --------------------------------------------------
 
-            VkDeviceSize vertexOffset =
-                staticVertexAllocation.offset;
+            const VkBuffer meshBuffer = meshArena.getHandle();
+
+            const VkBuffer vertexBuffers[] = {
+                meshBuffer,
+                meshBuffer
+            };
+
+            const VkDeviceSize vertexBufferOffsets[] = {
+                meshAllocation.offset,
+                meshAllocation.offset + meshView.header->attrOffset
+            };
 
             vkCmdBindVertexBuffers(
                 cmd,
                 0,
-                1,
-                &vertexBuffer,
-                &vertexOffset
+                2,
+                vertexBuffers,
+                vertexBufferOffsets
             );
 
-            vkCmdBindIndexBuffer(
-                cmd,
-                staticIndexArena.getHandle(),
-                staticIndexAllocation.offset,
-                VK_INDEX_TYPE_UINT32
-            );
+            // --------------------------------------------------
+            // Draw every GMesh submesh
+            // --------------------------------------------------
 
-            vkCmdDrawIndexed(
-                cmd,
-                static_cast<uint32_t>(indices.size()),
-                activeCubeCount,
-                0,
-                0,
-                0
-            );
+            for (uint32_t i = 0;
+                i < meshView.header->submeshCount;
+                ++i)
+            {
+                const gmesh::Submesh& submesh =
+                    meshView.submeshes[i];
+
+                const gmesh::Mesh& owningMesh =
+                    meshView.meshes[submesh.meshIndex];
+
+                // Each index offset is already relative to
+                // the beginning of the GPU data block.
+                const VkDeviceSize indexBufferOffset =
+                    meshAllocation.offset +
+                    submesh.indexOffset;
+
+                const VkIndexType indexType =
+                    submesh.indexSize == 2
+                    ? VK_INDEX_TYPE_UINT16
+                    : VK_INDEX_TYPE_UINT32;
+
+                vkCmdBindIndexBuffer(
+                    cmd,
+                    meshBuffer,
+                    indexBufferOffset,
+                    indexType
+                );
+
+                // Supply the quantization bounds belonging
+                // to this submesh's owning mesh.
+                MeshPushConstants pushConstants{};
+
+                pushConstants.frameConstantsAddress =
+                    static_cast<uint64_t>(
+                        frame->getFrameConstantsDeviceAddress()
+                        );
+
+                pushConstants.model = modelMatrix;
+
+                pushConstants.positionMin = glm::vec4(
+                    owningMesh.posMin[0],
+                    owningMesh.posMin[1],
+                    owningMesh.posMin[2],
+                    0.0f
+                );
+
+                pushConstants.positionExtent = glm::vec4(
+                    owningMesh.posExtent[0],
+                    owningMesh.posExtent[1],
+                    owningMesh.posExtent[2],
+                    0.0f
+                );
+
+                // Invalid GMesh material indices use the default material.
+                uint32_t materialIndex = submesh.material;
+
+                if (materialIndex == gmesh::kInvalidIndex ||
+                    materialIndex >= materialManager.getMaterialCount())
+                {
+                    materialIndex = 0;
+                }
+
+                pushConstants.materialIndex = materialIndex;
+
+                vkCmdPushConstants(
+                    cmd,
+                    graphicsPipeline.getLayout(),
+                    VK_SHADER_STAGE_VERTEX_BIT |
+                    VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0,
+                    sizeof(MeshPushConstants),
+                    &pushConstants
+                );
+
+                // Indices are relative to the owning mesh.
+                // baseVertex moves them into the global vertex array.
+                vkCmdDrawIndexed(
+                    cmd,
+                    submesh.indexCount,
+                    1,
+                    0,
+                    static_cast<int32_t>(owningMesh.baseVertex),
+                    0
+                );
+            }
 
             commandBuffer.endRendering();
 
@@ -673,7 +722,7 @@ int main()
             );
 
             // --------------------------------------------------
-            // 8.9. Submit Frame Through FireEngine
+            // Submit frame
             // --------------------------------------------------
 
             const auto submissionStart =
@@ -695,29 +744,44 @@ int main()
             profiler.endCpuFrame();
 
             // --------------------------------------------------
-            // 8.10. Resource Lifetime Tracking
+            // Resource lifetime tracking
             // --------------------------------------------------
 
-            const uint64_t frameValue =
+            const uint64_t lastSubmittedValue =
                 queue.getLastSubmittedValue();
 
-            staticVertexArena.markUsed(frameValue);
-            staticIndexArena.markUsed(frameValue);
+            meshArena.markUsed(lastSubmittedValue);
+            materialManager.markUsed(lastSubmittedValue);
 
             const uint64_t completedTimelineValue =
                 queue.getCompletedValue();
 
-            descriptors.collectGarbage(completedTimelineValue);
-            context.collectGarbage(completedTimelineValue);
+            descriptors.collectGarbage(
+                completedTimelineValue
+            );
+
+            context.collectGarbage(
+                completedTimelineValue
+            );
 
             profiler.updateWindowTitle(window);
         }
 
+        // --------------------------------------------------
+        // Shutdown
+        // --------------------------------------------------
+
         std::cout << "\nRender loop finished.\n";
-        std::cout << "Last submitted timeline value: "
-            << queue.getLastSubmittedValue() << '\n';
-        std::cout << "Completed timeline value: "
-            << queue.getCompletedValue() << '\n';
+
+        std::cout
+            << "Last submitted timeline value: "
+            << queue.getLastSubmittedValue()
+            << '\n';
+
+        std::cout
+            << "Completed timeline value: "
+            << queue.getCompletedValue()
+            << '\n';
     }
     catch (const std::exception& e)
     {

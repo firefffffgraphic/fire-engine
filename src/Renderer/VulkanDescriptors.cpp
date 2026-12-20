@@ -45,6 +45,12 @@ VulkanDescriptors::~VulkanDescriptors()
 {
     VkDevice device = context.getDevice();
 
+    // The global set may still be referenced by submitted command buffers.
+    // Descriptor-pool destruction is a shutdown operation, so make it safe
+    // even when the application exits with frames still in flight.
+    if (device != VK_NULL_HANDLE)
+        vkDeviceWaitIdle(device);
+
     if (descriptorPool != VK_NULL_HANDLE)
         vkDestroyDescriptorPool(device, descriptorPool, nullptr);
 
@@ -99,29 +105,44 @@ uint32_t VulkanDescriptors::chooseCapacity(uint32_t requestedCapacity) const
 
 void VulkanDescriptors::createDescriptorSetLayout()
 {
-    VkDescriptorSetLayoutBinding binding{};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    binding.descriptorCount = capacity;
-    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    binding.pImmutableSamplers = nullptr;
+    VkDescriptorSetLayoutBinding bindings[2]{};
 
-    VkDescriptorBindingFlags bindingFlags =
+    // Binding 0: bindless texture array.
+    bindings[0].binding = 0;
+    bindings[0].descriptorType =
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[0].descriptorCount = capacity;
+    bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    // Binding 1: GPU material array.
+    bindings[1].binding = 1;
+    bindings[1].descriptorType =
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[1].descriptorCount = 1;
+    bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    VkDescriptorBindingFlags bindingFlags[2]{};
+
+    bindingFlags[0] =
         VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
         VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
+
+    bindingFlags[1] = 0;
 
     VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlagsInfo{};
     bindingFlagsInfo.sType =
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
-    bindingFlagsInfo.bindingCount = 1;
-    bindingFlagsInfo.pBindingFlags = &bindingFlags;
+    bindingFlagsInfo.bindingCount = 2;
+    bindingFlagsInfo.pBindingFlags = bindingFlags;
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
-    layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    layoutInfo.sType =
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     layoutInfo.pNext = &bindingFlagsInfo;
-    layoutInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-    layoutInfo.bindingCount = 1;
-    layoutInfo.pBindings = &binding;
+    layoutInfo.flags =
+        VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+    layoutInfo.bindingCount = 2;
+    layoutInfo.pBindings = bindings;
 
     const VkResult result = vkCreateDescriptorSetLayout(
         context.getDevice(),
@@ -139,16 +160,24 @@ void VulkanDescriptors::createDescriptorSetLayout()
 
 void VulkanDescriptors::createDescriptorPoolAndSet()
 {
-    VkDescriptorPoolSize poolSize{};
-    poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSize.descriptorCount = capacity;
+    VkDescriptorPoolSize poolSizes[2]{};
+
+    poolSizes[0].type =
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    poolSizes[0].descriptorCount = capacity;
+
+    poolSizes[1].type =
+        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    poolSizes[1].descriptorCount = 1;
 
     VkDescriptorPoolCreateInfo poolInfo{};
-    poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+    poolInfo.sType =
+        VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    poolInfo.flags =
+        VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     poolInfo.maxSets = 1;
-    poolInfo.poolSizeCount = 1;
-    poolInfo.pPoolSizes = &poolSize;
+    poolInfo.poolSizeCount = 2;
+    poolInfo.pPoolSizes = poolSizes;
 
     VkResult result = vkCreateDescriptorPool(
         context.getDevice(),
@@ -164,7 +193,8 @@ void VulkanDescriptors::createDescriptorPoolAndSet()
         );
 
     VkDescriptorSetAllocateInfo allocationInfo{};
-    allocationInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    allocationInfo.sType =
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     allocationInfo.descriptorPool = descriptorPool;
     allocationInfo.descriptorSetCount = 1;
     allocationInfo.pSetLayouts = &descriptorSetLayout;
@@ -180,6 +210,35 @@ void VulkanDescriptors::createDescriptorPoolAndSet()
             "Failed to allocate bindless descriptor set. VkResult: " +
             std::to_string(result)
         );
+}
+
+void VulkanDescriptors::setMaterialBuffer(
+    const VkDescriptorBufferInfo& bufferInfo)
+{
+    if (bufferInfo.buffer == VK_NULL_HANDLE ||
+        bufferInfo.range == 0)
+    {
+        throw std::invalid_argument(
+            "Invalid material storage buffer."
+        );
+    }
+
+    VkWriteDescriptorSet write{};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = descriptorSet;
+    write.dstBinding = 1;
+    write.dstArrayElement = 0;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write.pBufferInfo = &bufferInfo;
+
+    vkUpdateDescriptorSets(
+        context.getDevice(),
+        1,
+        &write,
+        0,
+        nullptr
+    );
 }
 
 uint32_t VulkanDescriptors::addTexture(VkImageView view, VkSampler sampler)

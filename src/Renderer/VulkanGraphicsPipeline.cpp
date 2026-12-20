@@ -1,7 +1,6 @@
-
 #include "VulkanGraphicsPipeline.h"
 #include "VulkanContext.h"
-#include "CubePushConstants.h"
+#include "MeshPushConstants.h"
 
 #include <fstream>
 #include <vector>
@@ -38,22 +37,47 @@ VulkanGraphicsPipeline::VulkanGraphicsPipeline(
     catch (...)
     {
         if (vertexShader != VK_NULL_HANDLE)
-            vkDestroyShaderModule(context.getDevice(), vertexShader, nullptr);
+            vkDestroyShaderModule(
+                context.getDevice(),
+                vertexShader,
+                nullptr
+            );
 
         if (fragmentShader != VK_NULL_HANDLE)
-            vkDestroyShaderModule(context.getDevice(), fragmentShader, nullptr);
+            vkDestroyShaderModule(
+                context.getDevice(),
+                fragmentShader,
+                nullptr
+            );
 
         if (pipeline != VK_NULL_HANDLE)
-            vkDestroyPipeline(context.getDevice(), pipeline, nullptr);
+            vkDestroyPipeline(
+                context.getDevice(),
+                pipeline,
+                nullptr
+            );
 
         if (pipelineLayout != VK_NULL_HANDLE)
-            vkDestroyPipelineLayout(context.getDevice(), pipelineLayout, nullptr);
+            vkDestroyPipelineLayout(
+                context.getDevice(),
+                pipelineLayout,
+                nullptr
+            );
 
         throw;
     }
 
-    vkDestroyShaderModule(context.getDevice(), vertexShader, nullptr);
-    vkDestroyShaderModule(context.getDevice(), fragmentShader, nullptr);
+    vkDestroyShaderModule(
+        context.getDevice(),
+        vertexShader,
+        nullptr
+    );
+
+    vkDestroyShaderModule(
+        context.getDevice(),
+        fragmentShader,
+        nullptr
+    );
 }
 
 VulkanGraphicsPipeline::~VulkanGraphicsPipeline()
@@ -71,29 +95,50 @@ VkShaderModule VulkanGraphicsPipeline::createShaderModule(
     const std::string& path
 )
 {
-    std::ifstream file(path, std::ios::ate | std::ios::binary);
+    std::ifstream file(
+        path,
+        std::ios::ate | std::ios::binary
+    );
 
     if (!file.is_open())
-        throw std::runtime_error("Failed to open shader: " + path);
+        throw std::runtime_error(
+            "Failed to open shader: " + path
+        );
 
     const std::streamsize fileSize = file.tellg();
 
-    if (fileSize <= 0 || fileSize % sizeof(uint32_t) != 0)
-        throw std::runtime_error("Invalid SPIR-V shader file: " + path);
+    if (fileSize <= 0 ||
+        fileSize % sizeof(uint32_t) != 0)
+    {
+        throw std::runtime_error(
+            "Invalid SPIR-V shader file: " + path
+        );
+    }
 
     std::vector<uint32_t> code(
         static_cast<size_t>(fileSize) / sizeof(uint32_t)
     );
 
     file.seekg(0);
-    file.read(reinterpret_cast<char*>(code.data()), fileSize);
+
+    file.read(
+        reinterpret_cast<char*>(code.data()),
+        fileSize
+    );
 
     if (!file)
-        throw std::runtime_error("Failed to read shader: " + path);
+        throw std::runtime_error(
+            "Failed to read shader: " + path
+        );
 
     VkShaderModuleCreateInfo createInfo{};
-    createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    createInfo.codeSize = static_cast<size_t>(fileSize);
+
+    createInfo.sType =
+        VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+
+    createInfo.codeSize =
+        static_cast<size_t>(fileSize);
+
     createInfo.pCode = code.data();
 
     VkShaderModule shaderModule = VK_NULL_HANDLE;
@@ -106,7 +151,9 @@ VkShaderModule VulkanGraphicsPipeline::createShaderModule(
     );
 
     if (result != VK_SUCCESS)
-        throw std::runtime_error("Failed to create shader module: " + path);
+        throw std::runtime_error(
+            "Failed to create shader module: " + path
+        );
 
     return shaderModule;
 }
@@ -122,20 +169,26 @@ void VulkanGraphicsPipeline::createPipeline(
     VkDevice device = context.getDevice();
 
     // --------------------------------------------------
-    // Pipeline layout and push constants
+    // Pipeline layout
     // --------------------------------------------------
 
     VkPushConstantRange pushConstantRange{};
 
     pushConstantRange.stageFlags =
-        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        VK_SHADER_STAGE_VERTEX_BIT |
+        VK_SHADER_STAGE_FRAGMENT_BIT;
+
     pushConstantRange.offset = 0;
-    pushConstantRange.size = sizeof(CubePushConstants);
+    pushConstantRange.size = sizeof(MeshPushConstants);
 
     VkPipelineLayoutCreateInfo layoutInfo{};
-    layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+
+    layoutInfo.sType =
+        VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+
     layoutInfo.setLayoutCount = 1;
     layoutInfo.pSetLayouts = &descriptorSetLayout;
+
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges = &pushConstantRange;
 
@@ -147,7 +200,9 @@ void VulkanGraphicsPipeline::createPipeline(
     );
 
     if (result != VK_SUCCESS)
-        throw std::runtime_error("Failed to create graphics pipeline layout!");
+        throw std::runtime_error(
+            "Failed to create graphics pipeline layout!"
+        );
 
     // --------------------------------------------------
     // Shader stages
@@ -157,12 +212,14 @@ void VulkanGraphicsPipeline::createPipeline(
 
     shaderStages[0].sType =
         VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+
     shaderStages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
     shaderStages[0].module = vertexShader;
     shaderStages[0].pName = "main";
 
     shaderStages[1].sType =
         VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+
     shaderStages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     shaderStages[1].module = fragmentShader;
     shaderStages[1].pName = "main";
@@ -170,34 +227,59 @@ void VulkanGraphicsPipeline::createPipeline(
     // --------------------------------------------------
     // Vertex input
     //
-    // Binding 0: position + color
-    // No per-instance vertex attributes.
+    // Binding 0: packed position (8 bytes)
+    // Binding 1: packed attributes (12 bytes)
     // --------------------------------------------------
 
-    VkVertexInputBindingDescription binding{};
+    VkVertexInputBindingDescription bindings[2]{};
 
-    binding.binding = 0;
-    binding.stride = sizeof(float) * 6;
-    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    bindings[0].binding = 0;
+    bindings[0].stride = 8;
+    bindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-    VkVertexInputAttributeDescription attributes[2]{};
+    bindings[1].binding = 1;
+    bindings[1].stride = 12;
+    bindings[1].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
+    VkVertexInputAttributeDescription attributes[4]{};
+
+    // Position: R16G16B16A16_UNORM
     attributes[0].location = 0;
     attributes[0].binding = 0;
-    attributes[0].format = VK_FORMAT_R32G32B32_SFLOAT;
+    attributes[0].format =
+        VK_FORMAT_R16G16B16A16_UNORM;
     attributes[0].offset = 0;
 
+    // Normal: A2B10G10R10_UNORM_PACK32
     attributes[1].location = 1;
-    attributes[1].binding = 0;
-    attributes[1].format = VK_FORMAT_R32G32B32_SFLOAT;
-    attributes[1].offset = sizeof(float) * 3;
+    attributes[1].binding = 1;
+    attributes[1].format =
+        VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    attributes[1].offset = 0;
+
+    // Tangent: A2B10G10R10_UNORM_PACK32
+    attributes[2].location = 2;
+    attributes[2].binding = 1;
+    attributes[2].format =
+        VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    attributes[2].offset = 4;
+
+    // UV: R16G16_SFLOAT
+    attributes[3].location = 3;
+    attributes[3].binding = 1;
+    attributes[3].format =
+        VK_FORMAT_R16G16_SFLOAT;
+    attributes[3].offset = 8;
 
     VkPipelineVertexInputStateCreateInfo vertexInput{};
+
     vertexInput.sType =
         VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vertexInput.vertexBindingDescriptionCount = 1;
-    vertexInput.pVertexBindingDescriptions = &binding;
-    vertexInput.vertexAttributeDescriptionCount = 2;
+
+    vertexInput.vertexBindingDescriptionCount = 2;
+    vertexInput.pVertexBindingDescriptions = bindings;
+
+    vertexInput.vertexAttributeDescriptionCount = 4;
     vertexInput.pVertexAttributeDescriptions = attributes;
 
     // --------------------------------------------------
@@ -205,9 +287,13 @@ void VulkanGraphicsPipeline::createPipeline(
     // --------------------------------------------------
 
     VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
+
     inputAssembly.sType =
         VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-    inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+    inputAssembly.topology =
+        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
     inputAssembly.primitiveRestartEnable = VK_FALSE;
 
     // --------------------------------------------------
@@ -215,8 +301,10 @@ void VulkanGraphicsPipeline::createPipeline(
     // --------------------------------------------------
 
     VkPipelineViewportStateCreateInfo viewportState{};
+
     viewportState.sType =
         VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+
     viewportState.viewportCount = 1;
     viewportState.scissorCount = 1;
 
@@ -225,8 +313,10 @@ void VulkanGraphicsPipeline::createPipeline(
     // --------------------------------------------------
 
     VkPipelineRasterizationStateCreateInfo rasterization{};
+
     rasterization.sType =
         VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+
     rasterization.depthClampEnable = VK_FALSE;
     rasterization.rasterizerDiscardEnable = VK_FALSE;
     rasterization.cullMode = VK_CULL_MODE_BACK_BIT;
@@ -239,20 +329,26 @@ void VulkanGraphicsPipeline::createPipeline(
     // --------------------------------------------------
 
     VkPipelineMultisampleStateCreateInfo multisampling{};
+
     multisampling.sType =
         VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+    multisampling.rasterizationSamples =
+        VK_SAMPLE_COUNT_1_BIT;
 
     // --------------------------------------------------
     // Depth testing
     // --------------------------------------------------
 
     VkPipelineDepthStencilStateCreateInfo depthStencil{};
+
     depthStencil.sType =
         VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+
     depthStencil.depthTestEnable = VK_TRUE;
     depthStencil.depthWriteEnable = VK_TRUE;
     depthStencil.depthCompareOp = VK_COMPARE_OP_LESS;
+
     depthStencil.depthBoundsTestEnable = VK_FALSE;
     depthStencil.stencilTestEnable = VK_FALSE;
 
@@ -261,7 +357,9 @@ void VulkanGraphicsPipeline::createPipeline(
     // --------------------------------------------------
 
     VkPipelineColorBlendAttachmentState colorAttachment{};
+
     colorAttachment.blendEnable = VK_FALSE;
+
     colorAttachment.colorWriteMask =
         VK_COLOR_COMPONENT_R_BIT |
         VK_COLOR_COMPONENT_G_BIT |
@@ -269,8 +367,10 @@ void VulkanGraphicsPipeline::createPipeline(
         VK_COLOR_COMPONENT_A_BIT;
 
     VkPipelineColorBlendStateCreateInfo colorBlending{};
+
     colorBlending.sType =
         VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+
     colorBlending.logicOpEnable = VK_FALSE;
     colorBlending.attachmentCount = 1;
     colorBlending.pAttachments = &colorAttachment;
@@ -286,8 +386,10 @@ void VulkanGraphicsPipeline::createPipeline(
     };
 
     VkPipelineDynamicStateCreateInfo dynamicState{};
+
     dynamicState.sType =
         VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+
     dynamicState.dynamicStateCount = 2;
     dynamicState.pDynamicStates = dynamicStates;
 
@@ -296,8 +398,10 @@ void VulkanGraphicsPipeline::createPipeline(
     // --------------------------------------------------
 
     VkPipelineRenderingCreateInfo renderingInfo{};
+
     renderingInfo.sType =
         VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+
     renderingInfo.colorAttachmentCount = 1;
     renderingInfo.pColorAttachmentFormats = &colorFormat;
     renderingInfo.depthAttachmentFormat = depthFormat;
@@ -307,8 +411,10 @@ void VulkanGraphicsPipeline::createPipeline(
     // --------------------------------------------------
 
     VkGraphicsPipelineCreateInfo pipelineInfo{};
+
     pipelineInfo.sType =
         VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+
     pipelineInfo.pNext = &renderingInfo;
 
     pipelineInfo.stageCount = 2;
@@ -337,7 +443,9 @@ void VulkanGraphicsPipeline::createPipeline(
     );
 
     if (result != VK_SUCCESS)
-        throw std::runtime_error("Failed to create graphics pipeline!");
+        throw std::runtime_error(
+            "Failed to create graphics pipeline!"
+        );
 }
 
 VkPipeline VulkanGraphicsPipeline::getHandle() const

@@ -93,6 +93,7 @@ void VulkanContext::initialize(VulkanWindow& window)
     // shaders, so shaderInt64 must also be enabled.
     VkPhysicalDeviceFeatures enabledFeatures{};
     enabledFeatures.shaderInt64 = VK_TRUE;
+    enabledFeatures.samplerAnisotropy = VK_TRUE;
 
     VkPhysicalDeviceVulkan12Features features12{};
 

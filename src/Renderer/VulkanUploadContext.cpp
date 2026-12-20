@@ -1,3 +1,4 @@
+
 #include "VulkanUploadContext.h"
 
 #include "VulkanContext.h"
@@ -6,6 +7,7 @@
 #include "VulkanCommandBuffer.h"
 #include "VulkanBuffer.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -41,7 +43,6 @@ VulkanUploadContext::VulkanUploadContext(
 
 VulkanUploadContext::~VulkanUploadContext()
 {
-    // Ensure no GPU operation is still using our staging buffers.
     uint64_t latestValue = 0;
 
     for (const auto& slot : slots)
@@ -58,7 +59,6 @@ VulkanUploadContext::~VulkanUploadContext()
         }
         catch (...)
         {
-            // Keep destruction safe even if timeline waiting fails.
             vkDeviceWaitIdle(context.getDevice());
         }
     }
@@ -75,23 +75,17 @@ void VulkanUploadContext::begin()
 
     UploadSlot& slot = slots[currentSlot];
 
-    // Wait until the previous upload using this slot has finished.
     if (slot.retireValue != 0)
-    {
         queue.waitForValue(slot.retireValue);
-    }
 
-    // Previous GPU work is complete, so staging buffers can
-    // now be safely destroyed.
+    // Previous GPU work using these staging buffers has completed.
     slot.stagingBuffers.clear();
-
-    // Clear destination tracking from the previous batch.
     slot.destinationBuffers.clear();
 
     slot.retireValue = 0;
 
-    // Reset and begin recording the command buffer.
     slot.commandBuffer->reset();
+
     slot.commandBuffer->begin(
         VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
     );
@@ -137,10 +131,8 @@ void VulkanUploadContext::upload(
         VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
     );
 
-    // Upload data into CPU-visible memory.
     stagingBuffer->write(data, size);
 
-    // Record the GPU copy and its destination visibility barrier.
     stagingBuffer->copyTo(
         *slot.commandBuffer,
         destination,
@@ -149,19 +141,347 @@ void VulkanUploadContext::upload(
         destinationOffset
     );
 
-    // Keep this buffer alive until the GPU finishes the copy.
     slot.stagingBuffers.push_back(std::move(stagingBuffer));
-
-    // Remember the destination so we can mark it after submission.
     slot.destinationBuffers.push_back(&destination);
+}
+
+void VulkanUploadContext::uploadImage(
+    const void* data,
+    VkDeviceSize size,
+    VkImage destination,
+    VkExtent3D extent,
+    uint32_t mipLevels,
+    VkImageAspectFlags aspect
+)
+{
+    if (!recording)
+    {
+        throw std::runtime_error(
+            "Call VulkanUploadContext::begin() before uploading an image."
+        );
+    }
+
+    if (!data ||
+        size == 0 ||
+        destination == VK_NULL_HANDLE ||
+        extent.width == 0 ||
+        extent.height == 0 ||
+        extent.depth != 1 ||
+        mipLevels == 0)
+    {
+        throw std::invalid_argument(
+            "Invalid image upload arguments."
+        );
+    }
+
+    UploadSlot& slot = slots[currentSlot];
+
+    // Verify that this format supports image blitting.
+    VkFormatProperties formatProperties{};
+
+    vkGetPhysicalDeviceFormatProperties(
+        context.getPhysicalDevice(),
+        VK_FORMAT_R8G8B8A8_UNORM,
+        &formatProperties
+    );
+
+    const VkFormatFeatureFlags features =
+        formatProperties.optimalTilingFeatures;
+
+    const VkFormatFeatureFlags requiredFeatures =
+        VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+        VK_FORMAT_FEATURE_BLIT_DST_BIT;
+
+    if ((features & requiredFeatures) != requiredFeatures)
+    {
+        throw std::runtime_error(
+            "RGBA8 format does not support the blit operations "
+            "required for GPU mipmap generation."
+        );
+    }
+
+    // Prefer linear filtering for mip generation when supported.
+    // Nearest blitting is the fallback.
+    const bool supportsLinearBlit =
+        (features &
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+
+    const VkFilter blitFilter = supportsLinearBlit
+        ? VK_FILTER_LINEAR
+        : VK_FILTER_NEAREST;
+
+    auto stagingBuffer = std::make_unique<VulkanBuffer>(
+        context,
+        size,
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        VMA_MEMORY_USAGE_AUTO,
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
+    );
+
+    stagingBuffer->write(data, size);
+
+    VkCommandBuffer cmd = slot.commandBuffer->getHandle();
+
+    // --------------------------------------------------
+    // Transition all mip levels to transfer destination.
+    // --------------------------------------------------
+
+    VkImageMemoryBarrier initialBarrier{};
+    initialBarrier.sType =
+        VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+
+    initialBarrier.srcAccessMask = 0;
+    initialBarrier.dstAccessMask =
+        VK_ACCESS_TRANSFER_WRITE_BIT;
+
+    initialBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    initialBarrier.newLayout =
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+
+    initialBarrier.srcQueueFamilyIndex =
+        VK_QUEUE_FAMILY_IGNORED;
+
+    initialBarrier.dstQueueFamilyIndex =
+        VK_QUEUE_FAMILY_IGNORED;
+
+    initialBarrier.image = destination;
+
+    initialBarrier.subresourceRange.aspectMask = aspect;
+    initialBarrier.subresourceRange.baseMipLevel = 0;
+    initialBarrier.subresourceRange.levelCount = mipLevels;
+    initialBarrier.subresourceRange.baseArrayLayer = 0;
+    initialBarrier.subresourceRange.layerCount = 1;
+
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,
+        0, nullptr,
+        0, nullptr,
+        1, &initialBarrier
+    );
+
+    // --------------------------------------------------
+    // Copy the original image into mip level zero.
+    // --------------------------------------------------
+
+    VkBufferImageCopy copyRegion{};
+    copyRegion.bufferOffset = 0;
+    copyRegion.bufferRowLength = 0;
+    copyRegion.bufferImageHeight = 0;
+
+    copyRegion.imageSubresource.aspectMask = aspect;
+    copyRegion.imageSubresource.mipLevel = 0;
+    copyRegion.imageSubresource.baseArrayLayer = 0;
+    copyRegion.imageSubresource.layerCount = 1;
+
+    copyRegion.imageOffset = { 0, 0, 0 };
+    copyRegion.imageExtent = extent;
+
+    vkCmdCopyBufferToImage(
+        cmd,
+        stagingBuffer->getHandle(),
+        destination,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1,
+        &copyRegion
+    );
+
+    // --------------------------------------------------
+    // Generate mip levels.
+    // --------------------------------------------------
+
+    int32_t mipWidth = static_cast<int32_t>(extent.width);
+    int32_t mipHeight = static_cast<int32_t>(extent.height);
+
+    for (uint32_t mip = 1; mip < mipLevels; ++mip)
+    {
+        // The previous level becomes the source of the blit.
+        VkImageMemoryBarrier toSource{};
+        toSource.sType =
+            VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+
+        toSource.srcAccessMask =
+            VK_ACCESS_TRANSFER_WRITE_BIT;
+
+        toSource.dstAccessMask =
+            VK_ACCESS_TRANSFER_READ_BIT;
+
+        toSource.oldLayout =
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+
+        toSource.newLayout =
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+
+        toSource.srcQueueFamilyIndex =
+            VK_QUEUE_FAMILY_IGNORED;
+
+        toSource.dstQueueFamilyIndex =
+            VK_QUEUE_FAMILY_IGNORED;
+
+        toSource.image = destination;
+
+        toSource.subresourceRange.aspectMask = aspect;
+        toSource.subresourceRange.baseMipLevel = mip - 1;
+        toSource.subresourceRange.levelCount = 1;
+        toSource.subresourceRange.baseArrayLayer = 0;
+        toSource.subresourceRange.layerCount = 1;
+
+        vkCmdPipelineBarrier(
+            cmd,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0,
+            0, nullptr,
+            0, nullptr,
+            1, &toSource
+        );
+
+        const int32_t nextWidth =
+            std::max(1, mipWidth / 2);
+
+        const int32_t nextHeight =
+            std::max(1, mipHeight / 2);
+
+        VkImageBlit blit{};
+        blit.srcSubresource.aspectMask = aspect;
+        blit.srcSubresource.mipLevel = mip - 1;
+        blit.srcSubresource.baseArrayLayer = 0;
+        blit.srcSubresource.layerCount = 1;
+
+        blit.srcOffsets[0] = { 0, 0, 0 };
+        blit.srcOffsets[1] = {
+            mipWidth,
+            mipHeight,
+            1
+        };
+
+        blit.dstSubresource.aspectMask = aspect;
+        blit.dstSubresource.mipLevel = mip;
+        blit.dstSubresource.baseArrayLayer = 0;
+        blit.dstSubresource.layerCount = 1;
+
+        blit.dstOffsets[0] = { 0, 0, 0 };
+        blit.dstOffsets[1] = {
+            nextWidth,
+            nextHeight,
+            1
+        };
+
+        vkCmdBlitImage(
+            cmd,
+            destination,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            destination,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            1,
+            &blit,
+            blitFilter
+        );
+
+        // The previous mip is finished being used as a blit source.
+        // Make it available to fragment shaders.
+        VkImageMemoryBarrier toShaderRead{};
+        toShaderRead.sType =
+            VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+
+        toShaderRead.srcAccessMask =
+            VK_ACCESS_TRANSFER_READ_BIT;
+
+        toShaderRead.dstAccessMask =
+            VK_ACCESS_SHADER_READ_BIT;
+
+        toShaderRead.oldLayout =
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+
+        toShaderRead.newLayout =
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        toShaderRead.srcQueueFamilyIndex =
+            VK_QUEUE_FAMILY_IGNORED;
+
+        toShaderRead.dstQueueFamilyIndex =
+            VK_QUEUE_FAMILY_IGNORED;
+
+        toShaderRead.image = destination;
+
+        toShaderRead.subresourceRange.aspectMask = aspect;
+        toShaderRead.subresourceRange.baseMipLevel = mip - 1;
+        toShaderRead.subresourceRange.levelCount = 1;
+        toShaderRead.subresourceRange.baseArrayLayer = 0;
+        toShaderRead.subresourceRange.layerCount = 1;
+
+        vkCmdPipelineBarrier(
+            cmd,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            0,
+            0, nullptr,
+            0, nullptr,
+            1, &toShaderRead
+        );
+
+        mipWidth = nextWidth;
+        mipHeight = nextHeight;
+    }
+
+    // --------------------------------------------------
+    // Transition the final mip level to shader-read.
+    // --------------------------------------------------
+
+    VkImageMemoryBarrier finalBarrier{};
+    finalBarrier.sType =
+        VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+
+    finalBarrier.srcAccessMask =
+        VK_ACCESS_TRANSFER_WRITE_BIT;
+
+    finalBarrier.dstAccessMask =
+        VK_ACCESS_SHADER_READ_BIT;
+
+    finalBarrier.oldLayout =
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+
+    finalBarrier.newLayout =
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    finalBarrier.srcQueueFamilyIndex =
+        VK_QUEUE_FAMILY_IGNORED;
+
+    finalBarrier.dstQueueFamilyIndex =
+        VK_QUEUE_FAMILY_IGNORED;
+
+    finalBarrier.image = destination;
+
+    finalBarrier.subresourceRange.aspectMask = aspect;
+    finalBarrier.subresourceRange.baseMipLevel = mipLevels - 1;
+    finalBarrier.subresourceRange.levelCount = 1;
+    finalBarrier.subresourceRange.baseArrayLayer = 0;
+    finalBarrier.subresourceRange.layerCount = 1;
+
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0,
+        0, nullptr,
+        0, nullptr,
+        1, &finalBarrier
+    );
+
+    // Keep staging memory alive until this upload submission completes.
+    slot.stagingBuffers.push_back(std::move(stagingBuffer));
 }
 
 uint64_t VulkanUploadContext::submit()
 {
     if (!recording)
+    {
         throw std::runtime_error(
             "Upload context is not recording."
         );
+    }
 
     UploadSlot& slot = slots[currentSlot];
 
@@ -175,19 +495,14 @@ uint64_t VulkanUploadContext::submit()
         VK_NULL_HANDLE
     );
 
-    // Get the timeline value assigned to this submission.
     const uint64_t retireValue =
         queue.getLastSubmittedValue();
 
     slot.retireValue = retireValue;
 
-    // The GPU is using these staging buffers for the copy.
     for (auto& stagingBuffer : slot.stagingBuffers)
-    {
         stagingBuffer->markUsed(retireValue);
-    }
 
-    // The GPU is also using the destination buffers.
     for (VulkanBuffer* destination : slot.destinationBuffers)
     {
         if (destination)
@@ -198,12 +513,10 @@ uint64_t VulkanUploadContext::submit()
 
     recording = false;
 
-    const uint64_t submittedValue = retireValue;
-
     currentSlot = (currentSlot + 1) %
         static_cast<uint32_t>(slots.size());
 
-    return submittedValue;
+    return retireValue;
 }
 
 bool VulkanUploadContext::isRecording() const
