@@ -1,26 +1,24 @@
-#version 460
-
-#extension GL_EXT_nonuniform_qualifier : require
+#version 450
 
 layout(location = 0) in vec3 fragColor;
 layout(location = 1) in vec2 fragUV;
+layout(location = 2) in vec3 fragNormal;
+
 layout(location = 0) out vec4 outColor;
-
-layout(set = 0, binding = 0) uniform sampler2D textures[];
-
-layout(push_constant) uniform PushConstants
-{
-    layout(offset = 8) uint materialIndex;
-} pc;
 
 void main()
 {
-    // UINT32_MAX is a deliberate no-texture sentinel used by the current
-    // sample scene. Valid material indices use the global bindless array.
-    vec4 albedo = vec4(1.0);
+    vec3 normal = normalize(fragNormal);
 
-    if (pc.materialIndex != 0xffffffffu)
-        albedo = texture(textures[nonuniformEXT(pc.materialIndex)], fragUV);
+    // Direction from the surface toward the light.
+    vec3 lightDir = normalize(vec3(-0.5, 1.0, -0.5));
 
-    outColor = vec4(fragColor, 1.0) * albedo;
+    float diffuse = max(dot(normal, lightDir), 0.0);
+
+    vec3 ambient = vec3(0.08);
+    vec3 lightColor = vec3(1.0);
+
+    vec3 lighting = ambient + lightColor * diffuse;
+
+    outColor = vec4(fragColor * lighting, 1.0);
 }

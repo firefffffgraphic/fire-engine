@@ -27,6 +27,8 @@ public:
     // when it is accessed by a shader.
     uint32_t addTexture(VkImageView view, VkSampler sampler);
 
+    void setMaterialBuffer(const VkDescriptorBufferInfo& bufferInfo);
+
     // Retires a texture slot after the specified graphics timeline value.
     // Pass 0 if no submitted GPU work can reference this slot.
     void removeTexture(uint32_t index, uint64_t retireValue);
