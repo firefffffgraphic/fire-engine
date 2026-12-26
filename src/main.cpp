@@ -24,7 +24,6 @@
 #include "Renderer/ImageLoader.h"
 
 #include <GLFW/glfw3.h>
-
 #include <glm/glm.hpp>
 
 #include <algorithm>
@@ -33,6 +32,8 @@
 #include <chrono>
 #include <stdexcept>
 #include <cstdint>
+#include <memory>
+#include <utility>
 
 static double elapsedMilliseconds(
     std::chrono::steady_clock::time_point start,
@@ -113,7 +114,6 @@ int main()
         const uint64_t uploadValue =
             uploadContext.submit();
 
-        // Wait for the upload before using the mesh.
         queue.waitForValue(uploadValue);
 
         const gmesh::View& meshView =
@@ -139,7 +139,6 @@ int main()
 
         VulkanDescriptors descriptors(context, 4096);
 
-        // Separate storage-buffer arena for GPU materials.
         VulkanStaticBufferArena materialArena(
             context,
             1024 * 1024,
@@ -151,8 +150,6 @@ int main()
             uploadContext
         );
 
-        // GMesh stores material indices in its submeshes.
-        // Create enough entries so those indices remain valid.
         uint32_t requiredMaterialCount = 1;
 
         for (uint32_t i = 0;
@@ -163,20 +160,22 @@ int main()
                 meshView.submeshes[i].material;
 
             if (index != gmesh::kInvalidIndex)
+            {
                 requiredMaterialCount =
-                std::max(requiredMaterialCount, index + 1);
+                    std::max(requiredMaterialCount, index + 1);
+            }
         }
 
         // --------------------------------------------------
-        // Create a temporary 1x1 green base-color texture
+        // 5. Create temporary green texture
         // --------------------------------------------------
 
         const uint8_t greenPixel[] =
         {
-            0,   // R
-            255, // G
-            0,   // B
-            255  // A
+            0,
+            255,
+            0,
+            255
         };
 
         auto greenTexture = std::make_shared<VulkanTexture>(
@@ -188,7 +187,6 @@ int main()
             TextureColorSpace::SRGB
         );
 
-        // VulkanTexture::upload() begins and submits its own upload.
         const uint64_t textureUploadValue =
             greenTexture->upload(
                 uploadContext,
@@ -199,8 +197,8 @@ int main()
         queue.waitForValue(textureUploadValue);
 
         // --------------------------------------------------
-// Load base-color texture from disk
-// --------------------------------------------------
+        // 6. Load base-color texture from disk
+        // --------------------------------------------------
 
         ImageData baseColorImage =
             ImageLoader::loadRGBA8(
@@ -216,17 +214,17 @@ int main()
             TextureColorSpace::SRGB
         );
 
-        const uint64_t basetextureUploadValue =
+        const uint64_t baseColorUploadValue =
             baseColorTexture->upload(
                 uploadContext,
                 baseColorImage.pixels.data(),
                 baseColorImage.pixels.size()
             );
 
-        queue.waitForValue(basetextureUploadValue);
+        queue.waitForValue(baseColorUploadValue);
 
         // --------------------------------------------------
-        // Create materials
+        // 7. Create materials
         // --------------------------------------------------
 
         for (uint32_t i = 0; i < requiredMaterialCount; ++i)
@@ -236,44 +234,53 @@ int main()
             material.baseColorFactor = glm::vec4(1.0f);
             material.baseColorTexture = baseColorTexture;
 
+            // Test UV1 selection for the base-color texture.
+            // Set to 0 to use UV0 instead.
+            material.baseColorUV = 0;
+
             materialManager.addMaterial(std::move(material));
         }
 
-        // Upload the material array.
         const uint64_t materialUploadValue =
             materialManager.upload();
 
         queue.waitForValue(materialUploadValue);
 
-        // Bind the material storage buffer at descriptor binding 1.
         descriptors.setMaterialBuffer(
             materialManager.getDescriptorInfo()
         );
 
         // --------------------------------------------------
-        // 5. Create graphics pipeline
+        // 8. Create graphics pipeline variants
         // --------------------------------------------------
+
+        constexpr bool ENABLE_UV1_PIPELINE = false;
 
         VulkanGraphicsPipeline graphicsPipeline(
             context,
             frames[0]->getRenderTarget().getColorFormat(),
             frames[0]->getRenderTarget().getDepthFormat(),
             descriptors.getLayout(),
-            "shaders/compiled/model.vert.spv",
-            "shaders/compiled/model.frag.spv"
+            "shaders/compiled/model_uv0.vert.spv",
+            "shaders/compiled/model.frag.spv",
+            ENABLE_UV1_PIPELINE,
+            "shaders/compiled/model_uv1.vert.spv"
         );
 
         std::cout << "GMesh pipeline created.\n";
+        std::cout << "UV1 pipeline variant: "
+            << (graphicsPipeline.hasUV1Variant() ? "enabled" : "disabled")
+            << '\n';
 
         // --------------------------------------------------
-        // 6. Model transform
+        // 9. Model transform
         // --------------------------------------------------
 
         const glm::mat4 modelMatrix =
             mesh.getDefaultModelMatrix();
 
         // --------------------------------------------------
-        // 7. Create cameras
+        // 10. Create cameras
         // --------------------------------------------------
 
         constexpr float CAMERA_FOV = 45.0f;
@@ -341,7 +348,7 @@ int main()
         bool previousF2State = false;
 
         // --------------------------------------------------
-        // 8. Profiler
+        // 11. Profiler
         // --------------------------------------------------
 
         VulkanProfiler profiler(
@@ -375,7 +382,7 @@ int main()
         auto previousFrameTime = startTime;
 
         // --------------------------------------------------
-        // 9. Main loop
+        // 12. Main loop
         // --------------------------------------------------
 
         while (engine.isRunning())
@@ -554,16 +561,14 @@ int main()
             VkCommandBuffer cmd =
                 commandBuffer.getHandle();
 
-            vkCmdBindPipeline(
-                cmd,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                graphicsPipeline.getHandle()
-            );
-
             descriptors.bind(
                 cmd,
                 graphicsPipeline.getLayout()
             );
+
+            // --------------------------------------------------
+            // Viewport and scissor
+            // --------------------------------------------------
 
             VkViewport viewport{};
 
@@ -596,32 +601,13 @@ int main()
             );
 
             // --------------------------------------------------
-            // Bind GMesh vertex buffer
-            // --------------------------------------------------
-
-            const VkBuffer meshBuffer = meshArena.getHandle();
-
-            const VkBuffer vertexBuffers[] = {
-                meshBuffer,
-                meshBuffer
-            };
-
-            const VkDeviceSize vertexBufferOffsets[] = {
-                meshAllocation.offset,
-                meshAllocation.offset + meshView.header->attrOffset
-            };
-
-            vkCmdBindVertexBuffers(
-                cmd,
-                0,
-                2,
-                vertexBuffers,
-                vertexBufferOffsets
-            );
-
-            // --------------------------------------------------
             // Draw every GMesh submesh
             // --------------------------------------------------
+
+            const VkBuffer meshBuffer =
+                meshArena.getHandle();
+
+            VkPipeline lastBoundPipeline = VK_NULL_HANDLE;
 
             for (uint32_t i = 0;
                 i < meshView.header->submeshCount;
@@ -633,8 +619,100 @@ int main()
                 const gmesh::Mesh& owningMesh =
                     meshView.meshes[submesh.meshIndex];
 
-                // Each index offset is already relative to
-                // the beginning of the GPU data block.
+                // --------------------------------------------------
+                // Resolve material
+                // --------------------------------------------------
+
+                uint32_t materialIndex = submesh.material;
+
+                if (materialIndex == gmesh::kInvalidIndex ||
+                    materialIndex >= materialManager.getMaterialCount())
+                {
+                    materialIndex = 0;
+                }
+
+                const Material& material =
+                    materialManager.getMaterial(materialIndex);
+
+                const bool usesUV1 =
+                    material.baseColorUV ||
+                    material.normalUV ||
+                    material.metallicRoughnessUV ||
+                    material.occlusionUV ||
+                    material.emissiveUV;
+
+                if (usesUV1 && !graphicsPipeline.hasUV1Variant())
+                {
+                    throw std::runtime_error(
+                        "A material requires UV1, but the UV1 pipeline variant is disabled."
+                    );
+                }
+
+                // --------------------------------------------------
+                // Select pipeline
+                // --------------------------------------------------
+
+                const VkPipeline selectedPipeline =
+                    usesUV1
+                    ? graphicsPipeline.getUV1Handle()
+                    : graphicsPipeline.getHandle();
+
+                if (selectedPipeline != lastBoundPipeline)
+                {
+                    vkCmdBindPipeline(
+                        cmd,
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        selectedPipeline
+                    );
+
+                    lastBoundPipeline = selectedPipeline;
+                }
+
+                // --------------------------------------------------
+                // Vertex buffers
+                // --------------------------------------------------
+
+                const VkBuffer vertexBuffers[4] =
+                {
+                    meshBuffer,
+                    meshBuffer,
+                    meshBuffer,
+                    meshBuffer
+                };
+
+                const VkDeviceSize vertexBufferOffsets[4] =
+                {
+                    meshAllocation.offset +
+                        static_cast<VkDeviceSize>(owningMesh.baseVertex) *
+                        sizeof(gmesh::Position),
+
+                    meshAllocation.offset +
+                        meshView.header->attrOffset +
+                        static_cast<VkDeviceSize>(owningMesh.baseVertex) *
+                        sizeof(gmesh::Attribute),
+
+                    meshAllocation.offset +
+                        gmesh::getUVOffsetOrUV0(owningMesh, 0),
+
+                    meshAllocation.offset +
+                        gmesh::getUVOffsetOrUV0(owningMesh, 1)
+                };
+
+                // UV0 pipeline has only bindings 0, 1, and 2.
+                // UV1 pipeline also consumes binding 3.
+
+                vkCmdBindVertexBuffers(
+                    cmd,
+                    0,
+                    usesUV1 ? 4u : 3u,
+                    vertexBuffers,
+                    vertexBufferOffsets
+                );
+
+                // --------------------------------------------------
+                // Index buffer
+                // --------------------------------------------------
+
                 const VkDeviceSize indexBufferOffset =
                     meshAllocation.offset +
                     submesh.indexOffset;
@@ -651,8 +729,10 @@ int main()
                     indexType
                 );
 
-                // Supply the quantization bounds belonging
-                // to this submesh's owning mesh.
+                // --------------------------------------------------
+                // Push constants
+                // --------------------------------------------------
+
                 MeshPushConstants pushConstants{};
 
                 pushConstants.frameConstantsAddress =
@@ -676,15 +756,6 @@ int main()
                     0.0f
                 );
 
-                // Invalid GMesh material indices use the default material.
-                uint32_t materialIndex = submesh.material;
-
-                if (materialIndex == gmesh::kInvalidIndex ||
-                    materialIndex >= materialManager.getMaterialCount())
-                {
-                    materialIndex = 0;
-                }
-
                 pushConstants.materialIndex = materialIndex;
 
                 vkCmdPushConstants(
@@ -697,14 +768,15 @@ int main()
                     &pushConstants
                 );
 
-                // Indices are relative to the owning mesh.
-                // baseVertex moves them into the global vertex array.
+                // Indices are local to the owning mesh.
+                // Vertex buffer offsets already include baseVertex.
+
                 vkCmdDrawIndexed(
                     cmd,
                     submesh.indexCount,
                     1,
                     0,
-                    static_cast<int32_t>(owningMesh.baseVertex),
+                    0,
                     0
                 );
             }
@@ -768,7 +840,7 @@ int main()
         }
 
         // --------------------------------------------------
-        // Shutdown
+        // 13. Shutdown
         // --------------------------------------------------
 
         std::cout << "\nRender loop finished.\n";

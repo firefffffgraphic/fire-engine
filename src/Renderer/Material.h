@@ -34,10 +34,18 @@ public:
 
     bool doubleSided = false;
 
+    bool baseColorUV = false;
+    bool normalUV = false;
+    bool metallicRoughnessUV = false;
+    bool occlusionUV = false;
+    bool emissiveUV = false;
+
     // PBR textures
     std::shared_ptr<VulkanTexture> baseColorTexture;
     std::shared_ptr<VulkanTexture> normalTexture;
     std::shared_ptr<VulkanTexture> metallicRoughnessTexture;
     std::shared_ptr<VulkanTexture> occlusionTexture;
     std::shared_ptr<VulkanTexture> emissiveTexture;
+
+    
 };

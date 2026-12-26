@@ -1,20 +1,24 @@
-// gmesh: GPU-ready static mesh format (little-endian, C++17).
+// GMesh v4: GPU-ready static mesh format (little-endian, C++17).
 //
 // File layout:
 //   [Header][Mesh table][Submesh table][padding][GPU data]
 //
 // GPU data (all offsets relative to dataStart):
 //   [R16G16B16A16_UNORM positions][padding]
-//   [packed normal/tangent + half2 UV attributes][padding]
+//   [packed normal/tangent attributes][padding]
+//   [per-mesh UV streams, only for sets enabled in uvMask][padding]
 //   [submesh index data, each block 16-byte aligned]
 //
-// Positions are quantized independently for each Mesh. Submesh indices are
-// relative to the owning Mesh's baseVertex. Mesh vertex ranges must not overlap
-// and, when written, must cover the complete global vertex array.
+// UV offsets are relative to dataStart. UV streams contain one half2 per
+// vertex in the owning Mesh. Submesh indices are relative to Mesh::baseVertex.
+//
+// The legacy write(positions, attrs, meshes, submeshes) overload remains
+// available and writes Attribute::u/v as UV0.
 
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -24,8 +28,10 @@
 
 namespace gmesh {
 
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 4;
 constexpr uint32_t kInvalidIndex = 0xFFFFFFFFu;
+constexpr uint32_t kUVSetCount = 2;
+constexpr uint32_t kUV0Mask = 1u;
 
 struct Position {
     uint16_t x, y, z, w; // R16G16B16A16_UNORM; w is reserved and written as 0.
@@ -34,7 +40,11 @@ struct Position {
 struct Attribute {
     uint32_t normal;  // A2B10G10R10_UNORM_PACK32
     uint32_t tangent; // A2B10G10R10_UNORM_PACK32
-    uint16_t u, v;    // R16G16_SFLOAT (IEEE-754 half floats)
+    uint16_t u, v;    // Legacy UV0 storage; not consumed by the v3 vertex layout.
+};
+
+struct UV {
+    uint16_t u, v; // R16G16_SFLOAT (IEEE-754 half floats)
 };
 
 struct Header {
@@ -47,7 +57,7 @@ struct Header {
     uint32_t dataSize;           // byte count of the GPU data block
     uint32_t submeshTableOffset; // file offset; mesh table starts after Header
     uint32_t attrOffset;         // relative to dataStart
-    uint32_t indexOffset;        // relative to dataStart
+    uint32_t indexOffset;        // relative to dataStart; after all UV streams
     uint32_t reserved[6];
 };
 
@@ -56,6 +66,8 @@ struct Mesh {
     float posExtent[3];
     uint32_t baseVertex;
     uint32_t vertexCount;
+    uint32_t uvMask;       // bit N means UV set N exists; UV0 is required
+    uint32_t uvOffsets[kUVSetCount]; // relative to dataStart; zero when the set is absent
 };
 
 struct Submesh {
@@ -69,8 +81,9 @@ struct Submesh {
 
 static_assert(sizeof(Position) == 8, "Unexpected Position layout");
 static_assert(sizeof(Attribute) == 12, "Unexpected Attribute layout");
+static_assert(sizeof(UV) == 4, "Unexpected UV layout");
 static_assert(sizeof(Header) == 64, "Unexpected Header layout");
-static_assert(sizeof(Mesh) == 32, "Unexpected Mesh layout");
+static_assert(sizeof(Mesh) == 44, "Unexpected Mesh layout");
 static_assert(sizeof(Submesh) == 24, "Unexpected Submesh layout");
 static_assert(alignof(Header) <= 4 && alignof(Mesh) <= 4 &&
               alignof(Submesh) <= 4, "Unexpected file-structure alignment");
@@ -97,8 +110,6 @@ inline bool align16Checked(uint64_t value, uint64_t& result) {
     return true;
 }
 
-// Convenience helper for code that already knows its input cannot overflow.
-// File-writing code below uses align16Checked() instead.
 inline uint64_t align16(uint64_t value) {
     uint64_t result = 0;
     return align16Checked(value, result) ? result : 0;
@@ -107,6 +118,7 @@ inline uint64_t align16(uint64_t value) {
 struct MeshInput {
     uint32_t baseVertex = 0;
     uint32_t vertexCount = 0;
+    uint32_t uvMask = kUV0Mask;
 };
 
 struct SubmeshInput {
@@ -115,13 +127,87 @@ struct SubmeshInput {
     std::vector<uint32_t> indices; // relative to the owning mesh
 };
 
-// Offline writer. Positions contains 3 floats per vertex and attrs contains
-// exactly one Attribute per vertex. Every vertex must belong to exactly one
-// Mesh. A vertex shared between separate Mesh objects must be duplicated.
-// Returns an empty vector for invalid input or a file exceeding the v2 limits.
+using UVSetArray = std::array<std::vector<UV>, kUVSetCount>;
+
+namespace detail {
+
+inline bool validUVMask(uint32_t mask) {
+    return (mask & ~((1u << kUVSetCount) - 1u)) == 0 &&
+           (mask & kUV0Mask) != 0;
+}
+
+inline bool buildMeshBounds(const std::vector<float>& positions,
+                            uint32_t vertexCount,
+                            const std::vector<MeshInput>& inputs,
+                            std::vector<Mesh>& meshes) {
+    std::vector<uint8_t> assigned(vertexCount, uint8_t(0));
+    meshes.clear();
+    meshes.reserve(inputs.size());
+
+    for (const MeshInput& input : inputs) {
+        const uint64_t meshEnd =
+            uint64_t(input.baseVertex) + uint64_t(input.vertexCount);
+
+        if (input.vertexCount == 0 || meshEnd > vertexCount ||
+            !validUVMask(input.uvMask))
+            return false;
+
+        Mesh mesh{};
+        mesh.baseVertex = input.baseVertex;
+        mesh.vertexCount = input.vertexCount;
+        mesh.uvMask = input.uvMask;
+
+        for (int axis = 0; axis < 3; ++axis) {
+            float minValue = std::numeric_limits<float>::max();
+            float maxValue = std::numeric_limits<float>::lowest();
+
+            for (uint32_t i = 0; i < input.vertexCount; ++i) {
+                const size_t component =
+                    (size_t(input.baseVertex) + size_t(i)) * 3u + size_t(axis);
+                const float value = positions[component];
+
+                if (!std::isfinite(value))
+                    return false;
+
+                minValue = std::min(minValue, value);
+                maxValue = std::max(maxValue, value);
+            }
+
+            const float extent = maxValue - minValue;
+            if (!std::isfinite(extent) || extent < 0.0f)
+                return false;
+
+            mesh.posMin[axis] = minValue;
+            mesh.posExtent[axis] = extent;
+        }
+
+        for (uint32_t i = 0; i < input.vertexCount; ++i) {
+            const size_t vertex = size_t(input.baseVertex) + size_t(i);
+            if (assigned[vertex] != 0)
+                return false;
+            assigned[vertex] = 1;
+        }
+
+        meshes.push_back(mesh);
+    }
+
+    for (uint8_t isAssigned : assigned) {
+        if (isAssigned == 0)
+            return false;
+    }
+
+    return true;
+}
+
+} // namespace detail
+
+// v3 writer. Each UV set vector is indexed by global vertex index. If a set is
+// used by any mesh, its vector must contain exactly vertexCount entries.
+// Values are half-float bit patterns, not ordinary float values.
 inline std::vector<uint8_t> write(
     const std::vector<float>& positions,
     const std::vector<Attribute>& attrs,
+    const UVSetArray& uvSets,
     const std::vector<MeshInput>& meshInputs,
     const std::vector<SubmeshInput>& submeshInputs)
 {
@@ -141,60 +227,18 @@ inline std::vector<uint8_t> write(
 
     const uint32_t vertexCount = static_cast<uint32_t>(vertexCount64);
 
-    // Validate mesh ranges and ensure each global vertex has exactly one set
-    // of quantization bounds.
-    std::vector<uint8_t> assigned(vertexCount, uint8_t(0));
     std::vector<Mesh> meshes;
-    meshes.reserve(meshInputs.size());
+    if (!detail::buildMeshBounds(positions, vertexCount, meshInputs, meshes))
+        return {};
 
-    for (const MeshInput& input : meshInputs) {
-        const uint64_t meshEnd =
-            uint64_t(input.baseVertex) + uint64_t(input.vertexCount);
+    uint32_t usedUVMask = 0;
+    for (const Mesh& mesh : meshes)
+        usedUVMask |= mesh.uvMask;
 
-        if (input.vertexCount == 0 || meshEnd > vertexCount64)
+    for (uint32_t set = 0; set < kUVSetCount; ++set) {
+        if ((usedUVMask & (1u << set)) != 0 &&
+            uvSets[set].size() != vertexCount)
             return {};
-
-        Mesh mesh{};
-        mesh.baseVertex = input.baseVertex;
-        mesh.vertexCount = input.vertexCount;
-
-        for (int axis = 0; axis < 3; ++axis) {
-            float minValue = std::numeric_limits<float>::max();
-            float maxValue = std::numeric_limits<float>::lowest();
-
-            for (uint32_t i = 0; i < input.vertexCount; ++i) {
-                const size_t component =
-                    (size_t(input.baseVertex) + size_t(i)) * 3u + size_t(axis);
-                const float value = positions[component];
-
-                if (!std::isfinite(value))
-                    return {};
-
-                minValue = std::min(minValue, value);
-                maxValue = std::max(maxValue, value);
-            }
-
-            const float extent = maxValue - minValue;
-            if (!std::isfinite(extent) || extent < 0.0f)
-                return {};
-
-            mesh.posMin[axis] = minValue;
-            mesh.posExtent[axis] = extent;
-        }
-
-        for (uint32_t i = 0; i < input.vertexCount; ++i) {
-            const size_t vertex = size_t(input.baseVertex) + size_t(i);
-            if (assigned[vertex] != 0)
-                return {}; // overlapping mesh ranges are unsupported
-            assigned[vertex] = 1;
-        }
-
-        meshes.push_back(mesh);
-    }
-
-    for (uint8_t isAssigned : assigned) {
-        if (isAssigned == 0)
-            return {}; // every vertex needs exactly one mesh's bounds
     }
 
     Header header{};
@@ -226,24 +270,50 @@ inline std::vector<uint8_t> write(
     uint64_t attributeBytes = 0;
     uint64_t attrOffset = 0;
     uint64_t afterAttributes = 0;
-    uint64_t indexOffset = 0;
 
     if (!checkedMul(vertexCount64, sizeof(Position), positionBytes) ||
         !checkedMul(vertexCount64, sizeof(Attribute), attributeBytes) ||
         !align16Checked(positionBytes, attrOffset) ||
         !checkedAdd(attrOffset, attributeBytes, afterAttributes) ||
-        !align16Checked(afterAttributes, indexOffset) ||
-        attrOffset > std::numeric_limits<uint32_t>::max() ||
-        indexOffset > std::numeric_limits<uint32_t>::max())
+        attrOffset > std::numeric_limits<uint32_t>::max())
         return {};
 
     header.attrOffset = static_cast<uint32_t>(attrOffset);
-    header.indexOffset = static_cast<uint32_t>(indexOffset);
+
+    // Allocate each present per-mesh UV stream as its own 16-byte-aligned block.
+    uint64_t cursor = 0;
+    if (!align16Checked(afterAttributes, cursor))
+        return {};
+
+    for (Mesh& mesh : meshes) {
+        for (uint32_t set = 0; set < kUVSetCount; ++set) {
+            if ((mesh.uvMask & (1u << set)) == 0) {
+                mesh.uvOffsets[set] = 0;
+                continue;
+            }
+
+            if (cursor > std::numeric_limits<uint32_t>::max())
+                return {};
+
+            mesh.uvOffsets[set] = static_cast<uint32_t>(cursor);
+
+            uint64_t streamBytes = 0;
+            uint64_t streamEnd = 0;
+            if (!checkedMul(mesh.vertexCount, sizeof(UV), streamBytes) ||
+                !checkedAdd(cursor, streamBytes, streamEnd) ||
+                !align16Checked(streamEnd, cursor) ||
+                cursor > std::numeric_limits<uint32_t>::max())
+                return {};
+        }
+    }
+
+    if (cursor > std::numeric_limits<uint32_t>::max())
+        return {};
+    header.indexOffset = static_cast<uint32_t>(cursor);
 
     std::vector<Submesh> submeshes;
     submeshes.reserve(submeshInputs.size());
 
-    uint64_t cursor = indexOffset;
     for (const SubmeshInput& input : submeshInputs) {
         if (input.meshIndex >= meshes.size() || input.indices.empty() ||
             input.indices.size() > std::numeric_limits<uint32_t>::max())
@@ -254,8 +324,6 @@ inline std::vector<uint8_t> write(
 
         for (uint32_t index : input.indices) {
             if (index >= mesh.vertexCount)
-                return {};
-            if (indexSize == 2u && index > 65535u)
                 return {};
         }
 
@@ -300,7 +368,7 @@ inline std::vector<uint8_t> write(
     put(static_cast<size_t>(header.submeshTableOffset),
         submeshes.data(), submeshes.size() * sizeof(Submesh));
 
-    // Encode positions using the bounds belonging to each Mesh.
+    // Quantize positions using each mesh's independent bounds.
     for (const Mesh& mesh : meshes) {
         for (uint32_t i = 0; i < mesh.vertexCount; ++i) {
             const uint32_t vertex = mesh.baseVertex + i;
@@ -308,7 +376,8 @@ inline std::vector<uint8_t> write(
 
             for (int axis = 0; axis < 3; ++axis) {
                 if (mesh.posExtent[axis] > 0.0f) {
-                    const float position = positions[size_t(vertex) * 3u + size_t(axis)];
+                    const float position =
+                        positions[size_t(vertex) * 3u + size_t(axis)];
                     const double normalized =
                         (double(position) - double(mesh.posMin[axis])) /
                         double(mesh.posExtent[axis]);
@@ -324,8 +393,23 @@ inline std::vector<uint8_t> write(
         }
     }
 
+    // Attribute::u/v are retained in the file for compatibility with tools,
+    // but v3 rendering reads UVs from the dedicated streams below.
     put(size_t(header.dataStart) + header.attrOffset,
         attrs.data(), attrs.size() * sizeof(Attribute));
+
+    for (const Mesh& mesh : meshes) {
+        for (uint32_t set = 0; set < kUVSetCount; ++set) {
+            if ((mesh.uvMask & (1u << set)) == 0)
+                continue;
+
+            const size_t destination =
+                size_t(header.dataStart) + mesh.uvOffsets[set];
+            const size_t bytes =
+                size_t(mesh.vertexCount) * sizeof(UV);
+            put(destination, uvSets[set].data() + mesh.baseVertex, bytes);
+        }
+    }
 
     for (size_t submeshIndex = 0;
          submeshIndex < submeshInputs.size(); ++submeshIndex) {
@@ -347,6 +431,26 @@ inline std::vector<uint8_t> write(
     return file;
 }
 
+// Compatibility overload for existing importers: writes the old packed half2
+// Attribute::u/v values as UV0 and marks every mesh as UV0-only.
+inline std::vector<uint8_t> write(
+    const std::vector<float>& positions,
+    const std::vector<Attribute>& attrs,
+    const std::vector<MeshInput>& meshInputs,
+    const std::vector<SubmeshInput>& submeshInputs)
+{
+    UVSetArray uvSets;
+    uvSets[0].reserve(attrs.size());
+    for (const Attribute& attribute : attrs)
+        uvSets[0].push_back({attribute.u, attribute.v});
+
+    std::vector<MeshInput> legacyMeshes = meshInputs;
+    for (MeshInput& mesh : legacyMeshes)
+        mesh.uvMask = kUV0Mask;
+
+    return write(positions, attrs, uvSets, legacyMeshes, submeshInputs);
+}
+
 struct View {
     const Header* header = nullptr;
     const Mesh* meshes = nullptr;
@@ -361,7 +465,7 @@ struct View {
 
 // Zero-allocation runtime view. The backing file memory must remain alive for
 // the lifetime of View. The file base address must be at least 4-byte aligned.
-// This validates all metadata/ranges but does not scan individual index values.
+// Validates metadata, stream layout and ranges, but does not scan index values.
 inline bool load(const void* file, size_t size, View& out) {
     out = {};
 
@@ -405,27 +509,30 @@ inline bool load(const void* file, size_t size, View& out) {
     uint64_t positionBytes = 0;
     uint64_t attributeBytes = 0;
     uint64_t attributeEnd = 0;
+    uint64_t expectedAttrOffset = 0;
 
     if (!checkedMul(header->vertexCount, sizeof(Position), positionBytes) ||
         !checkedMul(header->vertexCount, sizeof(Attribute), attributeBytes) ||
-        positionBytes > header->attrOffset ||
+        !align16Checked(positionBytes, expectedAttrOffset) ||
+        header->attrOffset != expectedAttrOffset ||
         !checkedAdd(header->attrOffset, attributeBytes, attributeEnd) ||
         attributeEnd > header->indexOffset ||
         header->indexOffset > header->dataSize)
         return false;
 
-    // The table offsets are naturally 4-byte aligned by the format layout.
     const auto* meshes =
         reinterpret_cast<const Mesh*>(bytes + sizeof(Header));
     const auto* submeshes =
         reinterpret_cast<const Submesh*>(bytes + header->submeshTableOffset);
 
+    // Check mesh ranges do not overlap and all metadata is finite.
     for (uint32_t i = 0; i < header->meshCount; ++i) {
         const Mesh& mesh = meshes[i];
         const uint64_t meshEnd =
             uint64_t(mesh.baseVertex) + uint64_t(mesh.vertexCount);
 
-        if (mesh.vertexCount == 0 || meshEnd > header->vertexCount)
+        if (mesh.vertexCount == 0 || meshEnd > header->vertexCount ||
+            !detail::validUVMask(mesh.uvMask))
             return false;
 
         for (int axis = 0; axis < 3; ++axis) {
@@ -435,7 +542,52 @@ inline bool load(const void* file, size_t size, View& out) {
                 !std::isfinite(mesh.posMin[axis] + mesh.posExtent[axis]))
                 return false;
         }
+
+        for (uint32_t j = 0; j < i; ++j) {
+            const Mesh& other = meshes[j];
+            const uint64_t otherEnd =
+                uint64_t(other.baseVertex) + uint64_t(other.vertexCount);
+            if (uint64_t(mesh.baseVertex) < otherEnd &&
+                uint64_t(other.baseVertex) < meshEnd)
+                return false;
+        }
     }
+
+    // Verify that UV stream offsets exactly match the deterministic packed
+    // order used by write(): mesh 0 set 0..1, mesh 1 set 0..1, etc.
+    uint64_t expectedCursor = 0;
+    if (!align16Checked(attributeEnd, expectedCursor))
+        return false;
+
+    for (uint32_t i = 0; i < header->meshCount; ++i) {
+        const Mesh& mesh = meshes[i];
+
+        for (uint32_t set = 0; set < kUVSetCount; ++set) {
+            const bool present = (mesh.uvMask & (1u << set)) != 0;
+
+            if (!present) {
+                if (mesh.uvOffsets[set] != 0)
+                    return false;
+                continue;
+            }
+
+            if (expectedCursor > std::numeric_limits<uint32_t>::max() ||
+                mesh.uvOffsets[set] != expectedCursor ||
+                mesh.uvOffsets[set] % 16u != 0)
+                return false;
+
+            uint64_t streamBytes = 0;
+            uint64_t streamEnd = 0;
+            if (!checkedMul(mesh.vertexCount, sizeof(UV), streamBytes) ||
+                !checkedAdd(expectedCursor, streamBytes, streamEnd) ||
+                !align16Checked(streamEnd, expectedCursor) ||
+                expectedCursor > header->dataSize)
+                return false;
+        }
+    }
+
+    if (expectedCursor != header->indexOffset)
+        return false;
 
     for (uint32_t i = 0; i < header->submeshCount; ++i) {
         const Submesh& submesh = submeshes[i];
@@ -469,8 +621,19 @@ inline bool load(const void* file, size_t size, View& out) {
     return true;
 }
 
-// Optional slower validation pass. Use this for files that are not exclusively
-// produced by a trusted converter. It checks every decoded index against the
+inline bool hasUVSet(const Mesh& mesh, uint32_t set) {
+    return set < kUVSetCount && (mesh.uvMask & (1u << set)) != 0;
+}
+
+// Returns the UV stream's offset relative to View::data. If the requested set
+// is absent, returns UV0's offset so the fixed vertex layout can bind UV0.
+inline uint32_t getUVOffsetOrUV0(const Mesh& mesh, uint32_t set) {
+    if (set < kUVSetCount && hasUVSet(mesh, set))
+        return mesh.uvOffsets[set];
+    return mesh.uvOffsets[0];
+}
+
+// Optional slower validation pass. Checks every decoded index against the
 // vertex count of the Submesh's owning Mesh.
 inline bool validateIndices(const View& view) {
     if (!view.isValid())
@@ -478,6 +641,9 @@ inline bool validateIndices(const View& view) {
 
     for (uint32_t i = 0; i < view.header->submeshCount; ++i) {
         const Submesh& submesh = view.submeshes[i];
+        if (submesh.meshIndex >= view.header->meshCount)
+            return false;
+
         const Mesh& mesh = view.meshes[submesh.meshIndex];
         const uint8_t* indexData = view.data + submesh.indexOffset;
 
