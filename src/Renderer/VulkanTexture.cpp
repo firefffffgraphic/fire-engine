@@ -1,11 +1,11 @@
-
 #include "VulkanTexture.h"
 
 #include "VulkanAllocator.h"
 #include "VulkanContext.h"
 #include "VulkanDescriptors.h"
 #include "VulkanUploadContext.h"
-#include "algorithm"
+
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -80,6 +80,64 @@ VulkanTexture::VulkanTexture(
         image = VK_NULL_HANDLE;
         allocation = VK_NULL_HANDLE;
 
+        throw;
+    }
+}
+
+VulkanTexture::VulkanTexture(
+    VulkanContext& context,
+    VulkanDescriptors& descriptors,
+    uint32_t width,
+    uint32_t height,
+    VkFormat format,
+    uint32_t mipLevels,
+    TextureFiltering filtering
+)
+    : context(context),
+    descriptors(descriptors),
+    width(width),
+    height(height),
+    mipLevels(mipLevels),
+    format(format)
+{
+    if (width == 0 || height == 0 || mipLevels == 0)
+        throw std::invalid_argument("Compressed texture dimensions and mip count must be non-zero.");
+
+    if (format != VK_FORMAT_BC5_UNORM_BLOCK &&
+        format != VK_FORMAT_BC7_UNORM_BLOCK &&
+        format != VK_FORMAT_BC7_SRGB_BLOCK)
+        throw std::invalid_argument("Only BC5 UNORM and BC7 UNORM/SRGB textures are supported by this constructor.");
+
+    uint32_t maxMipLevels = calculateMipLevels(width, height);
+    if (mipLevels > maxMipLevels)
+        throw std::invalid_argument("Compressed texture mip count exceeds its dimensions.");
+
+    VkFormatProperties formatProperties{};
+    vkGetPhysicalDeviceFormatProperties(
+        context.getPhysicalDevice(),
+        format,
+        &formatProperties
+    );
+    if ((formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0)
+        throw std::runtime_error("The selected BC texture format is not supported for sampled images on this GPU.");
+
+    try
+    {
+        createImage();
+        createImageView();
+        createSampler(filtering);
+    }
+    catch (...)
+    {
+        VkDevice device = context.getDevice();
+        VmaAllocator allocator = context.getAllocator().getHandle();
+        if (imageView != VK_NULL_HANDLE)
+            vkDestroyImageView(device, imageView, nullptr);
+        if (image != VK_NULL_HANDLE && allocation != VK_NULL_HANDLE)
+            vmaDestroyImage(allocator, image, allocation);
+        imageView = VK_NULL_HANDLE;
+        image = VK_NULL_HANDLE;
+        allocation = VK_NULL_HANDLE;
         throw;
     }
 }
@@ -343,6 +401,42 @@ uint64_t VulkanTexture::upload(
 
     uploaded = true;
 
+    return uploadValue;
+}
+
+uint64_t VulkanTexture::uploadCompressed(
+    VulkanUploadContext& uploadContext,
+    const void* compressedData,
+    VkDeviceSize byteSize,
+    const std::vector<VkDeviceSize>& mipOffsets,
+    const std::vector<VkDeviceSize>& mipSizes
+)
+{
+    if (uploaded)
+        throw std::runtime_error("Texture has already been uploaded.");
+    if (format != VK_FORMAT_BC5_UNORM_BLOCK &&
+        format != VK_FORMAT_BC7_UNORM_BLOCK &&
+        format != VK_FORMAT_BC7_SRGB_BLOCK)
+        throw std::runtime_error("uploadCompressed requires a BC5 or BC7 texture format.");
+    if (!compressedData || byteSize == 0 ||
+        mipOffsets.size() != mipLevels || mipSizes.size() != mipLevels)
+        throw std::invalid_argument("Invalid compressed texture payload or mip layout.");
+
+    uploadContext.begin();
+    uploadContext.uploadCompressedImage(
+        compressedData,
+        byteSize,
+        image,
+        { width, height, 1 },
+        format,
+        mipOffsets,
+        mipSizes,
+        VK_IMAGE_ASPECT_COLOR_BIT
+    );
+    const uint64_t uploadValue = uploadContext.submit();
+    lastUseTimelineValue = uploadValue;
+    descriptorIndex = descriptors.addTexture(imageView, sampler.getHandle());
+    uploaded = true;
     return uploadValue;
 }
 

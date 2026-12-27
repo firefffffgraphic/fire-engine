@@ -23,7 +23,7 @@ public:
     glm::vec4 baseColorFactor{ 1.0f };
     glm::vec3 emissiveFactor{ 0.0f };
 
-    float metallicFactor = 1.0f;
+    float metallicFactor = 0.0f;
     float roughnessFactor = 1.0f;
 
     float normalScale = 1.0f;

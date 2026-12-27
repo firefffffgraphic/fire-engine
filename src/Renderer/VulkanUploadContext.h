@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <vulkan/vulkan.h>
@@ -44,6 +43,18 @@ public:
         VkImage destination,
         VkExtent3D extent,
         uint32_t mipLevels,
+        VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT
+    );
+
+    // Uploads every precompressed BC5/BC7 mip directly; no blitting or mip generation.
+    void uploadCompressedImage(
+        const void* data,
+        VkDeviceSize size,
+        VkImage destination,
+        VkExtent3D extent,
+        VkFormat format,
+        const std::vector<VkDeviceSize>& mipOffsets,
+        const std::vector<VkDeviceSize>& mipSizes,
         VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT
     );
 

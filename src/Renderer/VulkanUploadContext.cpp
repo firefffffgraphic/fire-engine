@@ -1,4 +1,3 @@
-
 #include "VulkanUploadContext.h"
 
 #include "VulkanContext.h"
@@ -471,6 +470,141 @@ void VulkanUploadContext::uploadImage(
     );
 
     // Keep staging memory alive until this upload submission completes.
+    slot.stagingBuffers.push_back(std::move(stagingBuffer));
+}
+
+
+void VulkanUploadContext::uploadCompressedImage(
+    const void* data,
+    VkDeviceSize size,
+    VkImage destination,
+    VkExtent3D extent,
+    VkFormat format,
+    const std::vector<VkDeviceSize>& mipOffsets,
+    const std::vector<VkDeviceSize>& mipSizes,
+    VkImageAspectFlags aspect
+)
+{
+    if (!recording)
+        throw std::runtime_error("Call VulkanUploadContext::begin() before uploading an image.");
+    if (!data || size == 0 || destination == VK_NULL_HANDLE ||
+        extent.width == 0 || extent.height == 0 || extent.depth != 1 ||
+        mipOffsets.empty() || mipOffsets.size() != mipSizes.size())
+        throw std::invalid_argument("Invalid compressed image upload arguments.");
+    if (format != VK_FORMAT_BC5_UNORM_BLOCK &&
+        format != VK_FORMAT_BC7_UNORM_BLOCK &&
+        format != VK_FORMAT_BC7_SRGB_BLOCK)
+        throw std::invalid_argument("Compressed upload supports BC5 and BC7 formats only.");
+
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(context.getPhysicalDevice(), format, &properties);
+    if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0)
+        throw std::runtime_error("GPU does not support sampling this BC texture format.");
+
+    const uint32_t mipLevels = static_cast<uint32_t>(mipOffsets.size());
+    const VkDeviceSize blockBytes = 16; // BC5 and BC7 are both 16 bytes per 4x4 block.
+    uint32_t mipWidth = extent.width;
+    uint32_t mipHeight = extent.height;
+    VkDeviceSize previousEnd = 0;
+    std::vector<VkBufferImageCopy> regions;
+    regions.reserve(mipLevels);
+
+    for (uint32_t mip = 0; mip < mipLevels; ++mip)
+    {
+        const VkDeviceSize blocksX = std::max<VkDeviceSize>(1, (static_cast<VkDeviceSize>(mipWidth) + 3) / 4);
+        const VkDeviceSize blocksY = std::max<VkDeviceSize>(1, (static_cast<VkDeviceSize>(mipHeight) + 3) / 4);
+        const VkDeviceSize expectedSize = blocksX * blocksY * blockBytes;
+        const VkDeviceSize offset = mipOffsets[mip];
+        const VkDeviceSize mipSize = mipSizes[mip];
+
+        if ((offset & 3) != 0 || mipSize != expectedSize ||
+            offset != previousEnd || offset > size || mipSize > size - offset)
+            throw std::invalid_argument("Compressed mip offsets/sizes are invalid or do not match the BC format.");
+
+        VkBufferImageCopy region{};
+        region.bufferOffset = offset;
+        region.bufferRowLength = 0;
+        region.bufferImageHeight = 0;
+        region.imageSubresource.aspectMask = aspect;
+        region.imageSubresource.mipLevel = mip;
+        region.imageSubresource.baseArrayLayer = 0;
+        region.imageSubresource.layerCount = 1;
+        region.imageOffset = { 0, 0, 0 };
+        region.imageExtent = { mipWidth, mipHeight, 1 };
+        regions.push_back(region);
+
+        previousEnd = offset + mipSize;
+        mipWidth = std::max(1u, mipWidth / 2);
+        mipHeight = std::max(1u, mipHeight / 2);
+    }
+
+    if (previousEnd != size)
+        throw std::invalid_argument("Compressed image payload contains missing or trailing bytes.");
+
+    UploadSlot& slot = slots[currentSlot];
+    auto stagingBuffer = std::make_unique<VulkanBuffer>(
+        context,
+        size,
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        VMA_MEMORY_USAGE_AUTO,
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
+    );
+    stagingBuffer->write(data, size);
+
+    VkCommandBuffer cmd = slot.commandBuffer->getHandle();
+    VkImageMemoryBarrier toTransfer{};
+    toTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toTransfer.srcAccessMask = 0;
+    toTransfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toTransfer.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toTransfer.image = destination;
+    toTransfer.subresourceRange.aspectMask = aspect;
+    toTransfer.subresourceRange.baseMipLevel = 0;
+    toTransfer.subresourceRange.levelCount = mipLevels;
+    toTransfer.subresourceRange.baseArrayLayer = 0;
+    toTransfer.subresourceRange.layerCount = 1;
+
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &toTransfer
+    );
+
+    vkCmdCopyBufferToImage(
+        cmd,
+        stagingBuffer->getHandle(),
+        destination,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        static_cast<uint32_t>(regions.size()),
+        regions.data()
+    );
+
+    VkImageMemoryBarrier toShaderRead{};
+    toShaderRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toShaderRead.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toShaderRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    toShaderRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toShaderRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    toShaderRead.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toShaderRead.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toShaderRead.image = destination;
+    toShaderRead.subresourceRange.aspectMask = aspect;
+    toShaderRead.subresourceRange.baseMipLevel = 0;
+    toShaderRead.subresourceRange.levelCount = mipLevels;
+    toShaderRead.subresourceRange.baseArrayLayer = 0;
+    toShaderRead.subresourceRange.layerCount = 1;
+
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &toShaderRead
+    );
+
     slot.stagingBuffers.push_back(std::move(stagingBuffer));
 }
 
