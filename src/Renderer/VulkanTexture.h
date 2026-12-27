@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <vulkan/vulkan.h>
@@ -8,6 +7,7 @@
 #include <vk_mem_alloc.h>
 
 #include <cstdint>
+#include <vector>
 
 class VulkanContext;
 class VulkanUploadContext;
@@ -25,7 +25,7 @@ enum class TextureColorSpace
     SRGB
 };
 
-// Owns one RGBA8 2D texture and its bindless descriptor slot.
+// Owns one 2D texture and its bindless descriptor slot.
 // The VulkanDescriptors instance must outlive this texture.
 class VulkanTexture
 {
@@ -39,6 +39,18 @@ public:
         TextureColorSpace colorSpace = TextureColorSpace::Linear
     );
 
+    // Creates a texture using an explicit GPU format and precomputed mip count.
+    // Intended for block-compressed assets such as BC5 and BC7 DDS files.
+    VulkanTexture(
+        VulkanContext& context,
+        VulkanDescriptors& descriptors,
+        uint32_t width,
+        uint32_t height,
+        VkFormat format,
+        uint32_t mipLevels,
+        TextureFiltering filtering = TextureFiltering::Linear
+    );
+
     ~VulkanTexture();
 
     VulkanTexture(const VulkanTexture&) = delete;
@@ -50,6 +62,16 @@ public:
         VulkanUploadContext& uploadContext,
         const void* rgba8Pixels,
         VkDeviceSize byteSize
+    );
+
+    // Uploads an already-compressed mip chain (BC5/BC7). Offsets and sizes
+    // describe each tightly packed mip payload in the supplied data block.
+    uint64_t uploadCompressed(
+        VulkanUploadContext& uploadContext,
+        const void* compressedData,
+        VkDeviceSize byteSize,
+        const std::vector<VkDeviceSize>& mipOffsets,
+        const std::vector<VkDeviceSize>& mipSizes
     );
 
     // Call with the graphics queue timeline value after submitting

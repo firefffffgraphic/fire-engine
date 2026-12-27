@@ -13,17 +13,6 @@ layout(location = 3) in vec2 fragUV1;
 layout(location = 0) out vec4 outColor;
 
 // ------------------------------------------------------------
-// Frame constants
-// ------------------------------------------------------------
-
-layout(buffer_reference, scalar) readonly buffer FrameConstants
-{
-    mat4 viewProjection;
-    vec4 cameraPosition;
-    vec4 frameData;
-};
-
-// ------------------------------------------------------------
 // Push constants
 // ------------------------------------------------------------
 
@@ -38,13 +27,25 @@ layout(push_constant) uniform MeshPushConstants
 } pushData;
 
 // ------------------------------------------------------------
+// Frame constants
+// ------------------------------------------------------------
+
+layout(buffer_reference, scalar, buffer_reference_align = 16)
+readonly buffer FrameConstants
+{
+    mat4 viewProjection;
+    vec4 cameraPosition;
+    vec4 frameData;
+};
+
+// ------------------------------------------------------------
 // Bindless textures
 // ------------------------------------------------------------
 
 layout(set = 0, binding = 0) uniform sampler2D textures[];
 
 // ------------------------------------------------------------
-// GPU material: 64 bytes
+// GPU material
 // ------------------------------------------------------------
 
 struct GPUMaterial
@@ -82,7 +83,7 @@ vec2 getUV(uint uvSet)
 }
 
 // ------------------------------------------------------------
-// Derivative-based normal mapping
+// Normal mapping: derivative-based TBN
 // ------------------------------------------------------------
 
 vec3 calculateNormal(
@@ -91,50 +92,57 @@ vec3 calculateNormal(
     vec3 N,
     vec3 tangentNormal)
 {
-    vec3 dp1 = dFdx(worldPosition);
-    vec3 dp2 = dFdy(worldPosition);
+    N = normalize(N);
 
-    vec2 duv1 = dFdx(uv);
-    vec2 duv2 = dFdy(uv);
+    vec3 dpdx = dFdx(worldPosition);
+    vec3 dpdy = dFdy(worldPosition);
+
+    vec2 duvdx = dFdx(uv);
+    vec2 duvdy = dFdy(uv);
 
     float determinant =
-        duv1.x * duv2.y -
-        duv1.y * duv2.x;
+        duvdx.x * duvdy.y -
+        duvdx.y * duvdy.x;
 
-    // Degenerate UV mapping: retain the geometric normal.
-    if (abs(determinant) < 1e-10)
-        return N;
+    float derivativeScale =
+        length(duvdx) * length(duvdy);
 
-    // Reconstruct tangent and bitangent from the selected UV set.
-    vec3 T =
-        (dp1 * duv2.y - dp2 * duv1.y) / determinant;
-
-    vec3 B =
-        (dp2 * duv1.x - dp1 * duv2.x) / determinant;
-
-    // Orthogonalize the tangent basis against the geometric normal.
-    T -= N * dot(N, T);
-
-    float tangentLength2 = dot(T, T);
-    float bitangentLength2 = dot(B, B);
-
-    if (tangentLength2 < 1e-12 ||
-        bitangentLength2 < 1e-12)
+    if (derivativeScale < 1e-20 ||
+        abs(determinant) < derivativeScale * 1e-6)
     {
         return N;
     }
 
-    T *= inversesqrt(tangentLength2);
+    float invDeterminant = 1.0 / determinant;
 
-    B -= N * dot(N, B);
-    B -= T * dot(T, B);
+    vec3 T = (
+        dpdx * duvdy.y -
+        dpdy * duvdx.y
+    ) * invDeterminant;
 
-    bitangentLength2 = dot(B, B);
+    vec3 B = (
+        dpdy * duvdx.x -
+        dpdx * duvdy.x
+    ) * invDeterminant;
 
-    if (bitangentLength2 < 1e-12)
+    float originalTangentLengthSquared = dot(T, T);
+
+    T -= N * dot(N, T);
+
+    float tangentLengthSquared = dot(T, T);
+
+    if (originalTangentLengthSquared < 1e-20 ||
+        tangentLengthSquared < originalTangentLengthSquared * 1e-8)
+    {
         return N;
+    }
 
-    B *= inversesqrt(bitangentLength2);
+    T *= inversesqrt(tangentLengthSquared);
+
+    float handedness =
+        dot(cross(N, T), B) < 0.0 ? -1.0 : 1.0;
+
+    B = normalize(cross(N, T)) * handedness;
 
     return normalize(
         T * tangentNormal.x +
@@ -144,56 +152,55 @@ vec3 calculateNormal(
 }
 
 // ------------------------------------------------------------
-// PBR functions
+// GGX normal distribution
 // ------------------------------------------------------------
 
-float distributionGGX(
-    vec3 N,
-    vec3 H,
-    float roughness)
+float distributionGGX(float NdotH, float roughness)
 {
-    float a = roughness * roughness;
-    float a2 = a * a;
+    float alpha = roughness * roughness;
+    float alpha2 = alpha * alpha;
 
-    float NdotH = max(dot(N, H), 0.0);
     float NdotH2 = NdotH * NdotH;
 
     float denominator =
-        NdotH2 * (a2 - 1.0) + 1.0;
+        NdotH2 * (alpha2 - 1.0) + 1.0;
 
-    return a2 /
-        max(PI * denominator * denominator, 0.000001);
+    return alpha2 /
+        max(PI * denominator * denominator, 1e-7);
 }
 
-float geometrySchlickGGX(
-    float NdotV,
-    float roughness)
+// ------------------------------------------------------------
+// Smith-Schlick geometry
+// ------------------------------------------------------------
+
+float geometrySchlickGGX(float NdotV, float roughness)
 {
     float r = roughness + 1.0;
     float k = (r * r) / 8.0;
 
     return NdotV /
-        max(NdotV * (1.0 - k) + k, 0.000001);
+        max(NdotV * (1.0 - k) + k, 1e-7);
 }
 
 float geometrySmith(
-    vec3 N,
-    vec3 V,
-    vec3 L,
+    float NdotV,
+    float NdotL,
     float roughness)
 {
-    float NdotV = max(dot(N, V), 0.0);
-    float NdotL = max(dot(N, L), 0.0);
+    float geometryV =
+        geometrySchlickGGX(NdotV, roughness);
 
-    float ggxV = geometrySchlickGGX(NdotV, roughness);
-    float ggxL = geometrySchlickGGX(NdotL, roughness);
+    float geometryL =
+        geometrySchlickGGX(NdotL, roughness);
 
-    return ggxV * ggxL;
+    return geometryV * geometryL;
 }
 
-vec3 fresnelSchlick(
-    float cosTheta,
-    vec3 F0)
+// ------------------------------------------------------------
+// Schlick Fresnel
+// ------------------------------------------------------------
+
+vec3 fresnelSchlick(float cosTheta, vec3 F0)
 {
     return F0 +
         (1.0 - F0) *
@@ -209,20 +216,32 @@ void main()
     GPUMaterial material =
         materials[pushData.materialIndex];
 
+    // --------------------------------------------------------
+    // Frame constants and camera
+    // --------------------------------------------------------
+
     FrameConstants frame =
         FrameConstants(pushData.frameConstantsAddress);
 
-    // Unpack FP16 material factors.
-    vec2 metallicRoughness =
+    vec3 V = normalize(
+        frame.cameraPosition.xyz - fragWorldPosition
+    );
+
+    // --------------------------------------------------------
+    // Material factors
+    // --------------------------------------------------------
+
+    vec2 metallicRoughnessFactors =
         unpackHalf2x16(material.packedFactors[0]);
 
-    vec2 normalOcclusion =
+    vec2 normalOcclusionFactors =
         unpackHalf2x16(material.packedFactors[1]);
 
-    float metallic = metallicRoughness.x;
-    float roughness = metallicRoughness.y;
-    float normalScale = normalOcclusion.x;
-    float occlusionStrength = normalOcclusion.y;
+    float metallic = metallicRoughnessFactors.x;
+    float roughness = metallicRoughnessFactors.y;
+
+    float normalScale = normalOcclusionFactors.x;
+    float occlusionStrength = normalOcclusionFactors.y;
 
     // --------------------------------------------------------
     // Base color
@@ -241,7 +260,7 @@ void main()
     }
 
     // --------------------------------------------------------
-    // Metallic / roughness
+    // Metallic / roughness texture
     // --------------------------------------------------------
 
     if (material.metallicRoughnessTexture != INVALID_TEXTURE)
@@ -258,10 +277,10 @@ void main()
     }
 
     metallic = clamp(metallic, 0.0, 1.0);
-    roughness = clamp(roughness, 0.045, 1.0);
+    roughness = clamp(roughness, 0.04, 1.0);
 
     // --------------------------------------------------------
-    // Surface normal
+    // Normal mapping
     // --------------------------------------------------------
 
     vec3 N = normalize(fragNormal);
@@ -270,14 +289,24 @@ void main()
     {
         vec2 uv = getUV((material.uvSets >> 1u) & 1u);
 
-        vec3 tangentNormal = texture(
+        vec2 normalXY = textureGrad(
             textures[nonuniformEXT(material.normalTexture)],
-            uv
-        ).xyz;
+            uv,
+            dFdx(uv),
+            dFdy(uv)
+        ).rg;
 
-        tangentNormal = tangentNormal * 2.0 - 1.0;
-        tangentNormal.xy *= normalScale;
-        tangentNormal = normalize(tangentNormal);
+        normalXY = normalXY * 2.0 - 1.0;
+        normalXY *= normalScale;
+
+        float normalZ = sqrt(max(
+            0.0,
+            1.0 - dot(normalXY, normalXY)
+        ));
+
+        vec3 tangentNormal = normalize(
+            vec3(normalXY, normalZ)
+        );
 
         N = calculateNormal(
             fragWorldPosition,
@@ -288,70 +317,7 @@ void main()
     }
 
     // --------------------------------------------------------
-    // View and directional light
-    // --------------------------------------------------------
-
-    vec3 V = normalize(
-        frame.cameraPosition.xyz - fragWorldPosition
-    );
-
-    vec3 lightDirection = normalize(
-        vec3(-0.4, -1.0, -0.3)
-    );
-
-    vec3 L = -lightDirection;
-    vec3 H = normalize(V + L);
-
-    vec3 lightColor = vec3(1.0);
-    float lightIntensity = 35.0;
-
-    float NdotL = max(dot(N, L), 0.0);
-    float NdotV = max(dot(N, V), 0.0);
-
-    // --------------------------------------------------------
-    // Cook-Torrance BRDF
-    // --------------------------------------------------------
-
-    vec3 albedo = baseColor.rgb;
-
-    vec3 F0 = mix(
-        vec3(0.04),
-        albedo,
-        metallic
-    );
-
-    vec3 F = fresnelSchlick(
-        max(dot(H, V), 0.0),
-        F0
-    );
-
-    float D = distributionGGX(N, H, roughness);
-
-    float G = geometrySmith(
-        N,
-        V,
-        L,
-        roughness
-    );
-
-    vec3 numerator = D * G * F;
-
-    float denominator =
-        4.0 * NdotV * NdotL + 0.0001;
-
-    vec3 specular = numerator / denominator;
-
-    vec3 kS = F;
-    vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
-
-    vec3 directLighting =
-        (kD * albedo / PI + specular) *
-        lightColor *
-        lightIntensity *
-        NdotL;
-
-    // --------------------------------------------------------
-    // Ambient approximation and occlusion
+    // Ambient occlusion
     // --------------------------------------------------------
 
     float ao = 1.0;
@@ -365,15 +331,80 @@ void main()
             uv
         ).r;
 
-        ao = mix(
-            1.0,
-            sampledAO,
-            occlusionStrength
-        );
+        ao = mix(1.0, sampledAO, occlusionStrength);
     }
 
-    vec3 ambient = vec3(0.03) * albedo;
-    ambient *= ao;
+    // --------------------------------------------------------
+    // Directional light
+    // --------------------------------------------------------
+
+    vec3 lightDirection =
+        normalize(vec3(0.4, 0.8, 0.3));
+
+    vec3 lightColor = vec3(10);
+
+    vec3 L = lightDirection;
+    vec3 H = normalize(V + L);
+
+    float NdotV = max(dot(N, V), 0.0);
+    float NdotL = max(dot(N, L), 0.0);
+    float NdotH = max(dot(N, H), 0.0);
+    float HdotV = max(dot(H, V), 0.0);
+
+    // --------------------------------------------------------
+    // Cook-Torrance BRDF
+    // --------------------------------------------------------
+
+    vec3 F0 = mix(
+        vec3(0.04),
+        baseColor.rgb,
+        metallic
+    );
+
+    vec3 F = fresnelSchlick(HdotV, F0);
+
+    float D = distributionGGX(NdotH, roughness);
+
+    float G = geometrySmith(
+        NdotV,
+        NdotL,
+        roughness
+    );
+
+    vec3 numerator = D * G * F;
+
+    float denominator =
+        max(4.0 * NdotV * NdotL, 1e-5);
+
+    vec3 specular = numerator / denominator;
+
+    vec3 kS = F;
+    vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
+
+    vec3 diffuse =
+        kD * baseColor.rgb / PI;
+
+    vec3 directLighting = vec3(0.0);
+
+    if (NdotL > 0.0 && NdotV > 0.0)
+    {
+        directLighting =
+            (diffuse + specular) *
+            lightColor *
+            NdotL;
+    }
+
+    // --------------------------------------------------------
+    // Ambient approximation
+    // --------------------------------------------------------
+
+    vec3 ambient =
+        baseColor.rgb *
+        (1.0 - metallic) *
+        0.15 *
+        ao;
+
+    vec3 color = ambient + directLighting;
 
     // --------------------------------------------------------
     // Emissive
@@ -391,14 +422,11 @@ void main()
         ).rgb;
     }
 
-    // --------------------------------------------------------
-    // Final color
-    // --------------------------------------------------------
+    color += emissive;
 
-    vec3 color =
-        directLighting +
-        ambient +
-        emissive;
+    // --------------------------------------------------------
+    // Output
+    // --------------------------------------------------------
 
     outColor = vec4(color, baseColor.a);
 }

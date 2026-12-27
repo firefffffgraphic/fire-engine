@@ -22,6 +22,7 @@
 #include "Renderer/VulkanTexture.h"
 #include "Renderer/MaterialManager.h"
 #include "Renderer/ImageLoader.h"
+#include "Renderer/DDSLoader.h"
 
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
@@ -197,31 +198,96 @@ int main()
         queue.waitForValue(textureUploadValue);
 
         // --------------------------------------------------
-        // 6. Load base-color texture from disk
+        // 6. Load BC7 sRGB base-color texture from DDS
         // --------------------------------------------------
 
-        ImageData baseColorImage =
-            ImageLoader::loadRGBA8(
-                "assets/textures/basecolor.png"
+        DDSImage baseColorImage =
+            loadDDS("assets/textures/basecolor.dds");
+
+        if (baseColorImage.format != VK_FORMAT_BC7_SRGB_BLOCK)
+        {
+            throw std::runtime_error(
+                "Base-color texture must use BC7 sRGB."
             );
+        }
 
         auto baseColorTexture = std::make_shared<VulkanTexture>(
             context,
             descriptors,
             baseColorImage.width,
             baseColorImage.height,
-            TextureFiltering::Linear,
-            TextureColorSpace::SRGB
+            baseColorImage.format,
+            baseColorImage.mipLevels,
+            TextureFiltering::Linear
         );
 
         const uint64_t baseColorUploadValue =
-            baseColorTexture->upload(
+            baseColorTexture->uploadCompressed(
                 uploadContext,
                 baseColorImage.pixels.data(),
-                baseColorImage.pixels.size()
+                baseColorImage.pixels.size(),
+                baseColorImage.mipOffsets,
+                baseColorImage.mipSizes
             );
 
         queue.waitForValue(baseColorUploadValue);
+
+        std::cout << "\nBC7 albedo loaded successfully.\n";
+        std::cout << "Dimensions: "
+            << baseColorImage.width << "x"
+            << baseColorImage.height << '\n';
+        std::cout << "Mip levels: "
+            << baseColorImage.mipLevels << '\n';
+        std::cout << "GPU format: BC7 sRGB\n";
+        std::cout << "Compressed size: "
+            << baseColorImage.pixels.size()
+            << " bytes\n";
+
+
+        // --------------------------------------------------
+        // Load BC5 normal map from disk
+        // --------------------------------------------------
+
+        DDSImage normalImage =
+            loadDDS("assets/textures/normal.dds");
+
+        if (normalImage.format != VK_FORMAT_BC5_UNORM_BLOCK)
+        {
+            throw std::runtime_error(
+                "Normal texture must use BC5 UNORM."
+            );
+        }
+
+        auto normalTexture = std::make_shared<VulkanTexture>(
+            context,
+            descriptors,
+            normalImage.width,
+            normalImage.height,
+            normalImage.format,
+            normalImage.mipLevels,
+            TextureFiltering::Linear
+        );
+
+        const uint64_t normalUploadValue =
+            normalTexture->uploadCompressed(
+                uploadContext,
+                normalImage.pixels.data(),
+                normalImage.pixels.size(),
+                normalImage.mipOffsets,
+                normalImage.mipSizes
+            );
+
+        queue.waitForValue(normalUploadValue);
+
+        std::cout << "\nBC5 normal map loaded successfully.\n";
+        std::cout << "Dimensions: "
+            << normalImage.width << "x"
+            << normalImage.height << '\n';
+        std::cout << "Mip levels: "
+            << normalImage.mipLevels << '\n';
+        std::cout << "Compressed size: "
+            << normalImage.pixels.size() << " bytes\n";
+
 
         // --------------------------------------------------
         // 7. Create materials
@@ -236,7 +302,13 @@ int main()
 
             // Test UV1 selection for the base-color texture.
             // Set to 0 to use UV0 instead.
-            material.baseColorUV = 0;
+            material.baseColorUV = false;
+
+            material.normalTexture = normalTexture;
+            material.normalScale = 0.9f;
+
+            material.metallicFactor = 0.0f;
+
 
             materialManager.addMaterial(std::move(material));
         }

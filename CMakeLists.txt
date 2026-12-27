@@ -62,6 +62,7 @@ add_executable(FireEngine
 
     src/Renderer/MaterialManager.cpp
     src/Renderer/ImageLoader.cpp
+    src/Renderer/DDSLoader.cpp
 )
 
 # Include directories
