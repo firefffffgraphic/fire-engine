@@ -20,6 +20,7 @@
 #include "Renderer/InspectorCameraController.h"
 #include "Renderer/Material.h"
 #include "Renderer/VulkanTexture.h"
+#include "Renderer/VulkanCubeTexture.h"
 #include "Renderer/MaterialManager.h"
 #include "Renderer/ImageLoader.h"
 #include "Renderer/DDSLoader.h"
@@ -64,7 +65,7 @@ int main()
 
         config.dynamicVertexBufferSize = 64 * 1024;
         config.dynamicIndexBufferSize = 64 * 1024;
-        config.uploadFramesInFlight = 3;
+        config.uploadFramesInFlight = 2;
 
         FireEngine engine(config);
         engine.initialize();
@@ -288,9 +289,124 @@ int main()
         std::cout << "Compressed size: "
             << normalImage.pixels.size() << " bytes\n";
 
+        // --------------------------------------------------
+        // 7. Load baked image-based lighting textures
+        // --------------------------------------------------
+
+        // These are the outputs from:
+        // baker.exe assets/ibl/studio.hdr
+        // Copy the generated DDS files into assets/ibl/.
+        DDSImage irradianceImage =
+            loadDDS("assets/ibl/grasslands_sunset_1k_irradiance.dds");
+
+        DDSImage prefilteredImage =
+            loadDDS("assets/ibl/grasslands_sunset_1k_prefiltered.dds");
+
+        DDSImage brdfImage =
+            loadDDS("assets/ibl/grasslands_sunset_1k_brdf.dds");
+
+        if (!irradianceImage.isCubemap ||
+            irradianceImage.format != VK_FORMAT_R16G16B16A16_SFLOAT ||
+            irradianceImage.width != 32 ||
+            irradianceImage.mipLevels != 1)
+        {
+            throw std::runtime_error(
+                "Irradiance DDS must be a 32x32 RGBA16F cubemap with one mip."
+            );
+        }
+
+        if (!prefilteredImage.isCubemap ||
+            prefilteredImage.format != VK_FORMAT_R16G16B16A16_SFLOAT ||
+            prefilteredImage.width != 256 ||
+            prefilteredImage.mipLevels != 9)
+        {
+            throw std::runtime_error(
+                "Prefiltered DDS must be a 256x256 RGBA16F cubemap with nine mips."
+            );
+        }
+
+        if (brdfImage.isCubemap ||
+            brdfImage.format != VK_FORMAT_R16G16_SFLOAT ||
+            brdfImage.width != 256 ||
+            brdfImage.height != 256 ||
+            brdfImage.mipLevels != 1)
+        {
+            throw std::runtime_error(
+                "BRDF DDS must be a 256x256 RG16F 2D texture with one mip."
+            );
+        }
+
+        VulkanCubeTexture irradianceTexture(
+            context,
+            irradianceImage.width,
+            irradianceImage.mipLevels
+        );
+
+        const uint64_t irradianceUploadValue =
+            irradianceTexture.upload(
+                uploadContext,
+                irradianceImage.pixels.data(),
+                irradianceImage.pixels.size(),
+                irradianceImage.mipOffsets,
+                irradianceImage.mipSizes
+            );
+
+        queue.waitForValue(irradianceUploadValue);
+
+        VulkanCubeTexture prefilteredTexture(
+            context,
+            prefilteredImage.width,
+            prefilteredImage.mipLevels
+        );
+
+        const uint64_t prefilteredUploadValue =
+            prefilteredTexture.upload(
+                uploadContext,
+                prefilteredImage.pixels.data(),
+                prefilteredImage.pixels.size(),
+                prefilteredImage.mipOffsets,
+                prefilteredImage.mipSizes
+            );
+
+        queue.waitForValue(prefilteredUploadValue);
+
+        VulkanTexture brdfLUTTexture(
+            context,
+            descriptors,
+            brdfImage.width,
+            brdfImage.height,
+            brdfImage.format,
+            brdfImage.mipLevels,
+            TextureFiltering::Linear
+        );
+
+        const uint64_t brdfUploadValue =
+            brdfLUTTexture.uploadUncompressed(
+                uploadContext,
+                brdfImage.pixels.data(),
+                brdfImage.pixels.size(),
+                brdfImage.mipOffsets,
+                brdfImage.mipSizes
+            );
+
+        queue.waitForValue(brdfUploadValue);
+
+        descriptors.setIBLTextures(
+            irradianceTexture.getImageView(),
+            irradianceTexture.getSampler(),
+            prefilteredTexture.getImageView(),
+            prefilteredTexture.getSampler(),
+            brdfLUTTexture.getImageView(),
+            brdfLUTTexture.getSampler()
+        );
+
+        std::cout << "\nIBL textures loaded successfully.\n";
+        std::cout << "Irradiance: 32x32 RGBA16F cubemap\n";
+        std::cout << "Prefiltered: 256x256 RGBA16F cubemap, 9 mips\n";
+        std::cout << "BRDF LUT: 256x256 RG16F\n";
 
         // --------------------------------------------------
-        // 7. Create materials
+        // 8. Create materials
         // --------------------------------------------------
 
         for (uint32_t i = 0; i < requiredMaterialCount; ++i)
@@ -305,8 +421,9 @@ int main()
             material.baseColorUV = false;
 
             material.normalTexture = normalTexture;
-            material.normalScale = 0.9f;
+            material.normalScale = 1.0f;
 
+            material.roughnessFactor = 0.5f;
             material.metallicFactor = 0.0f;
 
 
@@ -896,6 +1013,9 @@ int main()
 
             meshArena.markUsed(lastSubmittedValue);
             materialManager.markUsed(lastSubmittedValue);
+            irradianceTexture.markUsed(lastSubmittedValue);
+            prefilteredTexture.markUsed(lastSubmittedValue);
+            brdfLUTTexture.markUsed(lastSubmittedValue);
 
             const uint64_t completedTimelineValue =
                 queue.getCompletedValue();

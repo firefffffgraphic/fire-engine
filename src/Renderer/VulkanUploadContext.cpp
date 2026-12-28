@@ -608,6 +608,456 @@ void VulkanUploadContext::uploadCompressedImage(
     slot.stagingBuffers.push_back(std::move(stagingBuffer));
 }
 
+void VulkanUploadContext::uploadUncompressedImage(
+    const void* data,
+    VkDeviceSize size,
+    VkImage destination,
+    VkExtent3D extent,
+    VkFormat format,
+    const std::vector<VkDeviceSize>& mipOffsets,
+    const std::vector<VkDeviceSize>& mipSizes,
+    VkImageAspectFlags aspect
+)
+{
+    if (!recording)
+        throw std::runtime_error(
+            "Call begin() before uploading an uncompressed image."
+        );
+
+    if (!data || size == 0 ||
+        destination == VK_NULL_HANDLE ||
+        extent.width == 0 || extent.height == 0 ||
+        extent.depth != 1 ||
+        mipOffsets.empty() ||
+        mipOffsets.size() != mipSizes.size())
+    {
+        throw std::invalid_argument(
+            "Invalid uncompressed image upload arguments."
+        );
+    }
+
+    // The BRDF LUT uses two 16-bit floating-point channels.
+    if (format != VK_FORMAT_R16G16_SFLOAT)
+        throw std::invalid_argument(
+            "Uncompressed upload currently supports RG16F only."
+        );
+
+    VkFormatProperties properties{};
+
+    vkGetPhysicalDeviceFormatProperties(
+        context.getPhysicalDevice(),
+        format,
+        &properties
+    );
+
+    const VkFormatFeatureFlags required =
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+
+    if ((properties.optimalTilingFeatures & required) != required)
+        throw std::runtime_error(
+            "GPU does not support sampling and uploading RG16F images."
+        );
+
+    const uint32_t mipLevels =
+        static_cast<uint32_t>(mipOffsets.size());
+
+    std::vector<VkBufferImageCopy> regions;
+    regions.reserve(mipLevels);
+
+    VkDeviceSize previousEnd = 0;
+
+    uint32_t mipWidth = extent.width;
+    uint32_t mipHeight = extent.height;
+
+    for (uint32_t mip = 0; mip < mipLevels; ++mip)
+    {
+        const VkDeviceSize expectedSize =
+            static_cast<VkDeviceSize>(mipWidth) *
+            mipHeight * 4; // RG16F = 4 bytes per pixel.
+
+        const VkDeviceSize offset = mipOffsets[mip];
+        const VkDeviceSize mipSize = mipSizes[mip];
+
+        if ((offset & 3) != 0 ||
+            offset != previousEnd ||
+            mipSize != expectedSize ||
+            offset > size ||
+            mipSize > size - offset)
+        {
+            throw std::invalid_argument(
+                "Invalid RG16F mip offsets or sizes."
+            );
+        }
+
+        VkBufferImageCopy region{};
+
+        region.bufferOffset = offset;
+
+        region.imageSubresource.aspectMask = aspect;
+        region.imageSubresource.mipLevel = mip;
+        region.imageSubresource.baseArrayLayer = 0;
+        region.imageSubresource.layerCount = 1;
+
+        region.imageOffset = { 0, 0, 0 };
+        region.imageExtent = {
+            mipWidth,
+            mipHeight,
+            1
+        };
+
+        regions.push_back(region);
+
+        previousEnd = offset + mipSize;
+
+        mipWidth = std::max(1u, mipWidth / 2);
+        mipHeight = std::max(1u, mipHeight / 2);
+    }
+
+    if (previousEnd != size)
+        throw std::invalid_argument(
+            "RG16F image payload contains missing or trailing bytes."
+        );
+
+    UploadSlot& slot = slots[currentSlot];
+
+    auto stagingBuffer = std::make_unique<VulkanBuffer>(
+        context,
+        size,
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        VMA_MEMORY_USAGE_AUTO,
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
+    );
+
+    stagingBuffer->write(data, size);
+
+    VkCommandBuffer cmd = slot.commandBuffer->getHandle();
+
+    VkImageMemoryBarrier toTransfer{};
+
+    toTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toTransfer.srcAccessMask = 0;
+    toTransfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+
+    toTransfer.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+
+    toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+
+    toTransfer.image = destination;
+
+    toTransfer.subresourceRange.aspectMask = aspect;
+    toTransfer.subresourceRange.baseMipLevel = 0;
+    toTransfer.subresourceRange.levelCount = mipLevels;
+    toTransfer.subresourceRange.baseArrayLayer = 0;
+    toTransfer.subresourceRange.layerCount = 1;
+
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,
+        0, nullptr,
+        0, nullptr,
+        1, &toTransfer
+    );
+
+    vkCmdCopyBufferToImage(
+        cmd,
+        stagingBuffer->getHandle(),
+        destination,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        static_cast<uint32_t>(regions.size()),
+        regions.data()
+    );
+
+    VkImageMemoryBarrier toShaderRead{};
+
+    toShaderRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toShaderRead.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toShaderRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+
+    toShaderRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toShaderRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    toShaderRead.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toShaderRead.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+
+    toShaderRead.image = destination;
+
+    toShaderRead.subresourceRange.aspectMask = aspect;
+    toShaderRead.subresourceRange.baseMipLevel = 0;
+    toShaderRead.subresourceRange.levelCount = mipLevels;
+    toShaderRead.subresourceRange.baseArrayLayer = 0;
+    toShaderRead.subresourceRange.layerCount = 1;
+
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0,
+        0, nullptr,
+        0, nullptr,
+        1, &toShaderRead
+    );
+
+    slot.stagingBuffers.push_back(std::move(stagingBuffer));
+}
+
+void VulkanUploadContext::uploadCubeImage(
+    const void* data,
+    VkDeviceSize size,
+    VkImage destination,
+    VkExtent3D extent,
+    VkFormat format,
+    const std::vector<VkDeviceSize>& mipOffsets,
+    const std::vector<VkDeviceSize>& mipSizes,
+    VkImageAspectFlags aspect
+)
+{
+    if (!recording)
+        throw std::runtime_error(
+            "Call VulkanUploadContext::begin() before uploading a cubemap."
+        );
+
+    if (!data ||
+        size == 0 ||
+        destination == VK_NULL_HANDLE ||
+        extent.width == 0 ||
+        extent.height == 0 ||
+        extent.depth != 1 ||
+        extent.width != extent.height ||
+        mipOffsets.empty() ||
+        mipOffsets.size() != mipSizes.size() ||
+        mipOffsets.size() % 6 != 0)
+    {
+        throw std::invalid_argument(
+            "Invalid cubemap upload arguments."
+        );
+    }
+
+    if (format != VK_FORMAT_R16G16B16A16_SFLOAT)
+        throw std::invalid_argument(
+            "Cubemap upload currently supports RGBA16F only."
+        );
+
+    const uint32_t mipLevels =
+        static_cast<uint32_t>(mipOffsets.size() / 6);
+
+    VkFormatProperties formatProperties{};
+
+    vkGetPhysicalDeviceFormatProperties(
+        context.getPhysicalDevice(),
+        format,
+        &formatProperties
+    );
+
+    const VkFormatFeatureFlags requiredFeatures =
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+
+    if ((formatProperties.optimalTilingFeatures & requiredFeatures)
+        != requiredFeatures)
+    {
+        throw std::runtime_error(
+            "GPU does not support sampling and transfer uploads "
+            "for the RGBA16F cubemap format."
+        );
+    }
+
+    // --------------------------------------------------
+    // Validate payload and build copy regions.
+    // --------------------------------------------------
+
+    std::vector<VkBufferImageCopy> regions;
+    regions.reserve(mipOffsets.size());
+
+    VkDeviceSize previousEnd = 0;
+
+    for (uint32_t face = 0; face < 6; ++face)
+    {
+        uint32_t mipWidth = extent.width;
+        uint32_t mipHeight = extent.height;
+
+        for (uint32_t mip = 0; mip < mipLevels; ++mip)
+        {
+            const size_t index =
+                static_cast<size_t>(face) * mipLevels + mip;
+
+            const VkDeviceSize expectedSize =
+                static_cast<VkDeviceSize>(mipWidth) *
+                mipHeight * 8; // RGBA16F = 8 bytes per pixel.
+
+            const VkDeviceSize offset = mipOffsets[index];
+            const VkDeviceSize mipSize = mipSizes[index];
+
+            if ((offset & 3) != 0 ||
+                offset != previousEnd ||
+                mipSize != expectedSize ||
+                offset > size ||
+                mipSize > size - offset)
+            {
+                throw std::invalid_argument(
+                    "Invalid cubemap face/mip offsets or sizes."
+                );
+            }
+
+            VkBufferImageCopy region{};
+
+            region.bufferOffset = offset;
+
+            region.imageSubresource.aspectMask = aspect;
+            region.imageSubresource.mipLevel = mip;
+            region.imageSubresource.baseArrayLayer = face;
+            region.imageSubresource.layerCount = 1;
+
+            region.imageOffset = { 0, 0, 0 };
+            region.imageExtent = {
+                mipWidth,
+                mipHeight,
+                1
+            };
+
+            regions.push_back(region);
+
+            previousEnd = offset + mipSize;
+
+            mipWidth = std::max(1u, mipWidth / 2);
+            mipHeight = std::max(1u, mipHeight / 2);
+        }
+    }
+
+    if (previousEnd != size)
+        throw std::invalid_argument(
+            "Cubemap payload contains missing or trailing bytes."
+        );
+
+    // --------------------------------------------------
+    // Create staging buffer.
+    // --------------------------------------------------
+
+    UploadSlot& slot = slots[currentSlot];
+
+    auto stagingBuffer = std::make_unique<VulkanBuffer>(
+        context,
+        size,
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        VMA_MEMORY_USAGE_AUTO,
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
+    );
+
+    stagingBuffer->write(data, size);
+
+    VkCommandBuffer cmd =
+        slot.commandBuffer->getHandle();
+
+    // --------------------------------------------------
+    // Transition all faces and mip levels.
+    // --------------------------------------------------
+
+    VkImageMemoryBarrier toTransfer{};
+
+    toTransfer.sType =
+        VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+
+    toTransfer.srcAccessMask = 0;
+    toTransfer.dstAccessMask =
+        VK_ACCESS_TRANSFER_WRITE_BIT;
+
+    toTransfer.oldLayout =
+        VK_IMAGE_LAYOUT_UNDEFINED;
+
+    toTransfer.newLayout =
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+
+    toTransfer.srcQueueFamilyIndex =
+        VK_QUEUE_FAMILY_IGNORED;
+
+    toTransfer.dstQueueFamilyIndex =
+        VK_QUEUE_FAMILY_IGNORED;
+
+    toTransfer.image = destination;
+
+    toTransfer.subresourceRange.aspectMask = aspect;
+    toTransfer.subresourceRange.baseMipLevel = 0;
+    toTransfer.subresourceRange.levelCount = mipLevels;
+    toTransfer.subresourceRange.baseArrayLayer = 0;
+    toTransfer.subresourceRange.layerCount = 6;
+
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,
+        0, nullptr,
+        0, nullptr,
+        1, &toTransfer
+    );
+
+    // --------------------------------------------------
+    // Copy all faces and mip levels.
+    // --------------------------------------------------
+
+    vkCmdCopyBufferToImage(
+        cmd,
+        stagingBuffer->getHandle(),
+        destination,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        static_cast<uint32_t>(regions.size()),
+        regions.data()
+    );
+
+    // --------------------------------------------------
+    // Transition the complete cubemap to shader-read.
+    // --------------------------------------------------
+
+    VkImageMemoryBarrier toShaderRead{};
+
+    toShaderRead.sType =
+        VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+
+    toShaderRead.srcAccessMask =
+        VK_ACCESS_TRANSFER_WRITE_BIT;
+
+    toShaderRead.dstAccessMask =
+        VK_ACCESS_SHADER_READ_BIT;
+
+    toShaderRead.oldLayout =
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+
+    toShaderRead.newLayout =
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    toShaderRead.srcQueueFamilyIndex =
+        VK_QUEUE_FAMILY_IGNORED;
+
+    toShaderRead.dstQueueFamilyIndex =
+        VK_QUEUE_FAMILY_IGNORED;
+
+    toShaderRead.image = destination;
+
+    toShaderRead.subresourceRange.aspectMask = aspect;
+    toShaderRead.subresourceRange.baseMipLevel = 0;
+    toShaderRead.subresourceRange.levelCount = mipLevels;
+    toShaderRead.subresourceRange.baseArrayLayer = 0;
+    toShaderRead.subresourceRange.layerCount = 6;
+
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0,
+        0, nullptr,
+        0, nullptr,
+        1, &toShaderRead
+    );
+
+    slot.stagingBuffers.push_back(
+        std::move(stagingBuffer)
+    );
+}
+
 uint64_t VulkanUploadContext::submit()
 {
     if (!recording)

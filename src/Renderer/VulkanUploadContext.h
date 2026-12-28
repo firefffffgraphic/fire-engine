@@ -58,6 +58,33 @@ public:
         VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT
     );
 
+    // Uploads an uncompressed RG16F mip chain directly.
+    // No mip generation or blitting is performed.
+    void uploadUncompressedImage(
+        const void* data,
+        VkDeviceSize size,
+        VkImage destination,
+        VkExtent3D extent,
+        VkFormat format,
+        const std::vector<VkDeviceSize>& mipOffsets,
+        const std::vector<VkDeviceSize>& mipSizes,
+        VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT
+    );
+
+    // Uploads a precomputed RGBA16F cubemap.
+// Payload ordering: face-major, then mip-major.
+// mipOffsets and mipSizes contain 6 * mipLevels entries.
+    void uploadCubeImage(
+        const void* data,
+        VkDeviceSize size,
+        VkImage destination,
+        VkExtent3D extent,
+        VkFormat format,
+        const std::vector<VkDeviceSize>& mipOffsets,
+        const std::vector<VkDeviceSize>& mipSizes,
+        VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT
+    );
+
     uint64_t submit();
 
     bool isRecording() const;

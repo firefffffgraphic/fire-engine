@@ -63,7 +63,7 @@ add_executable(FireEngine
     src/Renderer/MaterialManager.cpp
     src/Renderer/ImageLoader.cpp
     src/Renderer/DDSLoader.cpp
-)
+    src/Renderer/VulkanCubeTexture.cpp)
 
 # Include directories
 target_include_directories(FireEngine PRIVATE

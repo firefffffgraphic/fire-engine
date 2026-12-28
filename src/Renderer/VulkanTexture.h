@@ -74,6 +74,14 @@ public:
         const std::vector<VkDeviceSize>& mipSizes
     );
 
+    uint64_t uploadUncompressed(
+        VulkanUploadContext& uploadContext,
+        const void* data,
+        VkDeviceSize byteSize,
+        const std::vector<VkDeviceSize>& mipOffsets,
+        const std::vector<VkDeviceSize>& mipSizes
+    );
+
     // Call with the graphics queue timeline value after submitting
     // work that may sample this texture.
     void markUsed(uint64_t timelineValue);

@@ -105,8 +105,9 @@ VulkanTexture::VulkanTexture(
 
     if (format != VK_FORMAT_BC5_UNORM_BLOCK &&
         format != VK_FORMAT_BC7_UNORM_BLOCK &&
-        format != VK_FORMAT_BC7_SRGB_BLOCK)
-        throw std::invalid_argument("Only BC5 UNORM and BC7 UNORM/SRGB textures are supported by this constructor.");
+        format != VK_FORMAT_BC7_SRGB_BLOCK &&
+        format != VK_FORMAT_R16G16_SFLOAT)
+        throw std::invalid_argument("Unsupported explicit texture format.");
 
     uint32_t maxMipLevels = calculateMipLevels(width, height);
     if (mipLevels > maxMipLevels)
@@ -437,6 +438,60 @@ uint64_t VulkanTexture::uploadCompressed(
     lastUseTimelineValue = uploadValue;
     descriptorIndex = descriptors.addTexture(imageView, sampler.getHandle());
     uploaded = true;
+    return uploadValue;
+}
+
+uint64_t VulkanTexture::uploadUncompressed(
+    VulkanUploadContext& uploadContext,
+    const void* data,
+    VkDeviceSize byteSize,
+    const std::vector<VkDeviceSize>& mipOffsets,
+    const std::vector<VkDeviceSize>& mipSizes
+)
+{
+    if (uploaded)
+        throw std::runtime_error(
+            "Texture has already been uploaded."
+        );
+
+    if (format != VK_FORMAT_R16G16_SFLOAT)
+        throw std::runtime_error(
+            "uploadUncompressed currently requires RG16F."
+        );
+
+    if (!data || byteSize == 0 ||
+        mipOffsets.size() != mipLevels ||
+        mipSizes.size() != mipLevels)
+    {
+        throw std::invalid_argument(
+            "Invalid RG16F texture payload or mip layout."
+        );
+    }
+
+    uploadContext.begin();
+
+    uploadContext.uploadUncompressedImage(
+        data,
+        byteSize,
+        image,
+        { width, height, 1 },
+        format,
+        mipOffsets,
+        mipSizes,
+        VK_IMAGE_ASPECT_COLOR_BIT
+    );
+
+    const uint64_t uploadValue = uploadContext.submit();
+
+    lastUseTimelineValue = uploadValue;
+
+    descriptorIndex = descriptors.addTexture(
+        imageView,
+        sampler.getHandle()
+    );
+
+    uploaded = true;
+
     return uploadValue;
 }
 

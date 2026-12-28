@@ -105,9 +105,9 @@ uint32_t VulkanDescriptors::chooseCapacity(uint32_t requestedCapacity) const
 
 void VulkanDescriptors::createDescriptorSetLayout()
 {
-    VkDescriptorSetLayoutBinding bindings[2]{};
+    VkDescriptorSetLayoutBinding bindings[5]{};
 
-    // Binding 0: bindless texture array.
+    // Binding 0: Existing bindless 2D textures.
     bindings[0].binding = 0;
     bindings[0].descriptorType =
         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -121,18 +121,37 @@ void VulkanDescriptors::createDescriptorSetLayout()
     bindings[1].descriptorCount = 1;
     bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
-    VkDescriptorBindingFlags bindingFlags[2]{};
+    // Binding 2: Diffuse irradiance cubemap.
+    bindings[2].binding = 2;
+    bindings[2].descriptorType =
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[2].descriptorCount = 1;
+    bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    // Binding 3: Prefiltered specular cubemap.
+    bindings[3].binding = 3;
+    bindings[3].descriptorType =
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[3].descriptorCount = 1;
+    bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    // Binding 4: BRDF integration LUT.
+    bindings[4].binding = 4;
+    bindings[4].descriptorType =
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[4].descriptorCount = 1;
+    bindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    VkDescriptorBindingFlags bindingFlags[5]{};
 
     bindingFlags[0] =
         VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
         VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
 
-    bindingFlags[1] = 0;
-
     VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlagsInfo{};
     bindingFlagsInfo.sType =
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
-    bindingFlagsInfo.bindingCount = 2;
+    bindingFlagsInfo.bindingCount = 5;
     bindingFlagsInfo.pBindingFlags = bindingFlags;
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
@@ -141,7 +160,7 @@ void VulkanDescriptors::createDescriptorSetLayout()
     layoutInfo.pNext = &bindingFlagsInfo;
     layoutInfo.flags =
         VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-    layoutInfo.bindingCount = 2;
+    layoutInfo.bindingCount = 5;
     layoutInfo.pBindings = bindings;
 
     const VkResult result = vkCreateDescriptorSetLayout(
@@ -164,7 +183,7 @@ void VulkanDescriptors::createDescriptorPoolAndSet()
 
     poolSizes[0].type =
         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSizes[0].descriptorCount = capacity;
+    poolSizes[0].descriptorCount = capacity + 3;
 
     poolSizes[1].type =
         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -278,6 +297,66 @@ uint32_t VulkanDescriptors::addTexture(VkImageView view, VkSampler sampler)
 
     slotStates[index] = SlotState::Live;
     return index;
+}
+
+void VulkanDescriptors::setIBLTextures(
+    VkImageView irradianceView,
+    VkSampler irradianceSampler,
+    VkImageView prefilteredView,
+    VkSampler prefilteredSampler,
+    VkImageView brdfLUTView,
+    VkSampler brdfLUTSampler)
+{
+    if (irradianceView == VK_NULL_HANDLE ||
+        irradianceSampler == VK_NULL_HANDLE ||
+        prefilteredView == VK_NULL_HANDLE ||
+        prefilteredSampler == VK_NULL_HANDLE ||
+        brdfLUTView == VK_NULL_HANDLE ||
+        brdfLUTSampler == VK_NULL_HANDLE)
+    {
+        throw std::invalid_argument(
+            "setIBLTextures requires valid image views and samplers."
+        );
+    }
+
+    VkDescriptorImageInfo imageInfos[3]{};
+
+    imageInfos[0].sampler = irradianceSampler;
+    imageInfos[0].imageView = irradianceView;
+    imageInfos[0].imageLayout =
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    imageInfos[1].sampler = prefilteredSampler;
+    imageInfos[1].imageView = prefilteredView;
+    imageInfos[1].imageLayout =
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    imageInfos[2].sampler = brdfLUTSampler;
+    imageInfos[2].imageView = brdfLUTView;
+    imageInfos[2].imageLayout =
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    VkWriteDescriptorSet writes[3]{};
+
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = descriptorSet;
+        writes[i].dstBinding = i + 2;
+        writes[i].dstArrayElement = 0;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType =
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[i].pImageInfo = &imageInfos[i];
+    }
+
+    vkUpdateDescriptorSets(
+        context.getDevice(),
+        3,
+        writes,
+        0,
+        nullptr
+    );
 }
 
 void VulkanDescriptors::removeTexture(uint32_t index, uint64_t retireValue)

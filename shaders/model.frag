@@ -1,3 +1,4 @@
+
 #version 450
 
 #extension GL_EXT_buffer_reference : require
@@ -11,6 +12,15 @@ layout(location = 2) in vec2 fragUV0;
 layout(location = 3) in vec2 fragUV1;
 
 layout(location = 0) out vec4 outColor;
+
+// ------------------------------------------------------------
+// IBL settings
+// ------------------------------------------------------------
+
+const float DIFFUSE_IBL_INTENSITY  = 0.7;
+const float SPECULAR_IBL_INTENSITY = 0.7;
+
+const float MAX_REFLECTION_LOD = 8.0;
 
 // ------------------------------------------------------------
 // Push constants
@@ -39,10 +49,14 @@ readonly buffer FrameConstants
 };
 
 // ------------------------------------------------------------
-// Bindless textures
+// Textures
 // ------------------------------------------------------------
 
 layout(set = 0, binding = 0) uniform sampler2D textures[];
+
+layout(set = 0, binding = 2) uniform samplerCube irradianceMap;
+layout(set = 0, binding = 3) uniform samplerCube prefilteredMap;
+layout(set = 0, binding = 4) uniform sampler2D brdfLUT;
 
 // ------------------------------------------------------------
 // GPU material
@@ -70,8 +84,6 @@ layout(std430, set = 0, binding = 1) readonly buffer MaterialBuffer
 };
 
 const uint INVALID_TEXTURE = 0xFFFFFFFFu;
-
-const float PI = 3.14159265359;
 
 // ------------------------------------------------------------
 // UV selection
@@ -152,58 +164,16 @@ vec3 calculateNormal(
 }
 
 // ------------------------------------------------------------
-// GGX normal distribution
+// Fresnel
 // ------------------------------------------------------------
 
-float distributionGGX(float NdotH, float roughness)
-{
-    float alpha = roughness * roughness;
-    float alpha2 = alpha * alpha;
-
-    float NdotH2 = NdotH * NdotH;
-
-    float denominator =
-        NdotH2 * (alpha2 - 1.0) + 1.0;
-
-    return alpha2 /
-        max(PI * denominator * denominator, 1e-7);
-}
-
-// ------------------------------------------------------------
-// Smith-Schlick geometry
-// ------------------------------------------------------------
-
-float geometrySchlickGGX(float NdotV, float roughness)
-{
-    float r = roughness + 1.0;
-    float k = (r * r) / 8.0;
-
-    return NdotV /
-        max(NdotV * (1.0 - k) + k, 1e-7);
-}
-
-float geometrySmith(
-    float NdotV,
-    float NdotL,
+vec3 fresnelSchlickRoughness(
+    float cosTheta,
+    vec3 F0,
     float roughness)
 {
-    float geometryV =
-        geometrySchlickGGX(NdotV, roughness);
-
-    float geometryL =
-        geometrySchlickGGX(NdotL, roughness);
-
-    return geometryV * geometryL;
-}
-
-// ------------------------------------------------------------
-// Schlick Fresnel
-// ------------------------------------------------------------
-
-vec3 fresnelSchlick(float cosTheta, vec3 F0)
-{
     return F0 +
-        (1.0 - F0) *
+        (max(vec3(1.0 - roughness), F0) - F0) *
         pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 
@@ -215,10 +185,6 @@ void main()
 {
     GPUMaterial material =
         materials[pushData.materialIndex];
-
-    // --------------------------------------------------------
-    // Frame constants and camera
-    // --------------------------------------------------------
 
     FrameConstants frame =
         FrameConstants(pushData.frameConstantsAddress);
@@ -260,7 +226,7 @@ void main()
     }
 
     // --------------------------------------------------------
-    // Metallic / roughness texture
+    // Metallic / roughness
     // --------------------------------------------------------
 
     if (material.metallicRoughnessTexture != INVALID_TEXTURE)
@@ -335,25 +301,10 @@ void main()
     }
 
     // --------------------------------------------------------
-    // Directional light
+    // Image-based lighting
     // --------------------------------------------------------
-
-    vec3 lightDirection =
-        normalize(vec3(0.4, 0.8, 0.3));
-
-    vec3 lightColor = vec3(10);
-
-    vec3 L = lightDirection;
-    vec3 H = normalize(V + L);
 
     float NdotV = max(dot(N, V), 0.0);
-    float NdotL = max(dot(N, L), 0.0);
-    float NdotH = max(dot(N, H), 0.0);
-    float HdotV = max(dot(H, V), 0.0);
-
-    // --------------------------------------------------------
-    // Cook-Torrance BRDF
-    // --------------------------------------------------------
 
     vec3 F0 = mix(
         vec3(0.04),
@@ -361,50 +312,57 @@ void main()
         metallic
     );
 
-    vec3 F = fresnelSchlick(HdotV, F0);
-
-    float D = distributionGGX(NdotH, roughness);
-
-    float G = geometrySmith(
+    vec3 F = fresnelSchlickRoughness(
         NdotV,
-        NdotL,
+        F0,
         roughness
     );
-
-    vec3 numerator = D * G * F;
-
-    float denominator =
-        max(4.0 * NdotV * NdotL, 1e-5);
-
-    vec3 specular = numerator / denominator;
 
     vec3 kS = F;
     vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
 
-    vec3 diffuse =
-        kD * baseColor.rgb / PI;
+    // Diffuse irradiance
 
-    vec3 directLighting = vec3(0.0);
+    vec3 irradiance = texture(
+        irradianceMap,
+        N
+    ).rgb;
 
-    if (NdotL > 0.0 && NdotV > 0.0)
-    {
-        directLighting =
-            (diffuse + specular) *
-            lightColor *
-            NdotL;
-    }
-
-    // --------------------------------------------------------
-    // Ambient approximation
-    // --------------------------------------------------------
-
-    vec3 ambient =
+    vec3 diffuseIBL =
+        irradiance *
         baseColor.rgb *
-        (1.0 - metallic) *
-        0.15 *
-        ao;
+        DIFFUSE_IBL_INTENSITY;
 
-    vec3 color = ambient + directLighting;
+    // Specular reflection
+
+    vec3 R = reflect(-V, N);
+
+    vec3 prefilteredColor = textureLod(
+        prefilteredMap,
+        R,
+        roughness * MAX_REFLECTION_LOD
+    ).rgb;
+
+    // BRDF integration
+
+    vec2 brdfUV = clamp(
+        vec2(NdotV, roughness),
+        vec2(0.001),
+        vec2(0.999)
+    );
+
+    vec2 brdf = texture(brdfLUT, brdfUV).rg;
+
+    vec3 specularIBL =
+        prefilteredColor *
+        (F * brdf.x + brdf.y) *
+        SPECULAR_IBL_INTENSITY;
+
+    // Final ambient lighting
+
+    vec3 color =
+        kD * diffuseIBL * ao +
+        specularIBL;
 
     // --------------------------------------------------------
     // Emissive

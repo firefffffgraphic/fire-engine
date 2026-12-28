@@ -29,6 +29,15 @@ public:
 
     void setMaterialBuffer(const VkDescriptorBufferInfo& bufferInfo);
 
+    void setIBLTextures(
+        VkImageView irradianceView,
+        VkSampler irradianceSampler,
+        VkImageView prefilteredView,
+        VkSampler prefilteredSampler,
+        VkImageView brdfLUTView,
+        VkSampler brdfLUTSampler
+    );
+
     // Retires a texture slot after the specified graphics timeline value.
     // Pass 0 if no submitted GPU work can reference this slot.
     void removeTexture(uint32_t index, uint64_t retireValue);
