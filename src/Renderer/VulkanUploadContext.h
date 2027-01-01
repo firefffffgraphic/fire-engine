@@ -85,6 +85,9 @@ public:
         VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT
     );
 
+    // Discards an upload batch that has not been submitted.
+    void abort();
+
     uint64_t submit();
 
     bool isRecording() const;

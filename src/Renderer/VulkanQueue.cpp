@@ -94,13 +94,49 @@ void VulkanQueue::submitAndWait(
         );
     }
 
-    submit(
-        commandBuffer,
-        {},
-        {},
-        {},
-        immediateFence
-    );
+    try
+    {
+        submit(
+            commandBuffer,
+            {},
+            {},
+            {},
+            immediateFence
+        );
+    }
+    catch (...)
+    {
+        // The fence was reset but the submission failed.
+        // Recreate it in the signaled state so it can be reused.
+        vkDestroyFence(
+            context.getDevice(),
+            immediateFence,
+            nullptr
+        );
+
+        immediateFence = VK_NULL_HANDLE;
+
+        VkFenceCreateInfo fenceInfo{};
+        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+
+        const VkResult recreateResult = vkCreateFence(
+            context.getDevice(),
+            &fenceInfo,
+            nullptr,
+            &immediateFence
+        );
+
+        if (recreateResult != VK_SUCCESS)
+        {
+            throw std::runtime_error(
+                "Submission failed and immediate fence recreation failed: " +
+                std::to_string(recreateResult)
+            );
+        }
+
+        throw;
+    }
 
     result = vkWaitForFences(
         context.getDevice(),

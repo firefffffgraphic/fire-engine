@@ -53,7 +53,7 @@ public:
     ) const;
 
     // Call after submitting GPU work that uses this buffer.
-    void markUsed(uint64_t timelineValue);
+    void markUsed(uint64_t timelineValue) noexcept;
 
     uint64_t getLastUseTimelineValue() const;
 

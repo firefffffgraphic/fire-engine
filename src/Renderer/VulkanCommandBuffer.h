@@ -24,6 +24,9 @@ public:
         VkCommandBufferUsageFlags flags = 0
     );
 
+    // Discards the current recording, including an already-ended command buffer.
+    void abort();
+
     void end();
 
     void reset();

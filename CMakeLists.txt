@@ -29,7 +29,7 @@ find_path(STB_IMAGE_INCLUDE_DIR
 
 # Executable
 add_executable(FireEngine
-    src/main.cpp
+    
 
     src/FireEngine.cpp
 
@@ -63,7 +63,10 @@ add_executable(FireEngine
     src/Renderer/MaterialManager.cpp
     src/Renderer/ImageLoader.cpp
     src/Renderer/DDSLoader.cpp
-    src/Renderer/VulkanCubeTexture.cpp)
+    src/Renderer/VulkanCubeTexture.cpp
+    src/Renderer/VulkanBufferPool.cpp
+    src/Renderer/VulkanUploadQueue.cpp
+)
 
 # Include directories
 target_include_directories(FireEngine PRIVATE
