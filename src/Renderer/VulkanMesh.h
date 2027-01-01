@@ -1,18 +1,19 @@
 #pragma once
 
 #include "gmesh.h"
-#include "VulkanStaticBufferArena.h"
+#include "VulkanBufferPool.h"
 #include "VulkanUploadContext.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <fstream>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
-#include <algorithm>
 
 class VulkanMesh
 {
@@ -27,7 +28,7 @@ public:
 
     bool load(
         const std::string& path,
-        VulkanStaticBufferArena& arena,
+        VulkanBufferPool& bufferPool,
         VulkanUploadContext& uploadContext)
     {
         if (loaded_)
@@ -84,23 +85,26 @@ public:
             return false;
         }
 
-        allocation_ = arena.allocate(
+        allocation_ = bufferPool.allocate(
             view_.header->dataSize,
             16
         );
 
-        if (!allocation_.isValid())
+        try
         {
-            reset();
-            return false;
+            bufferPool.upload(
+                uploadContext,
+                allocation_,
+                view_.data,
+                view_.header->dataSize
+            );
         }
-
-        arena.upload(
-            uploadContext,
-            allocation_,
-            view_.data,
-            view_.header->dataSize
-        );
+        catch (...)
+        {
+            bufferPool.release(allocation_);
+            reset();
+            throw;
+        }
 
         loaded_ = true;
         return true;
@@ -116,7 +120,7 @@ public:
         return view_;
     }
 
-    const VulkanStaticBufferArena::Allocation& getAllocation() const
+    const VulkanBufferPool::Allocation& getAllocation() const
     {
         return allocation_;
     }
@@ -202,7 +206,7 @@ private:
 
     gmesh::View view_{};
 
-    VulkanStaticBufferArena::Allocation allocation_{};
+    VulkanBufferPool::Allocation allocation_{};
 
     bool loaded_ = false;
 };

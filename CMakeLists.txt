@@ -1,9 +1,11 @@
+
 cmake_minimum_required(VERSION 3.22)
 
 project(FireEngine LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Dependencies
 find_package(Vulkan REQUIRED)
@@ -29,8 +31,7 @@ find_path(STB_IMAGE_INCLUDE_DIR
 
 # Executable
 add_executable(FireEngine
-    
-
+    src/main.cpp
     src/FireEngine.cpp
 
     src/Renderer/VulkanWindow.cpp
@@ -83,7 +84,7 @@ target_link_libraries(FireEngine PRIVATE
     vk-bootstrap::vk-bootstrap
 )
 
-# Copy shaders into the build directory.
+# Copy shaders into the build directory
 add_custom_target(CopyShaders ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_SOURCE_DIR}/shaders"
@@ -91,12 +92,12 @@ add_custom_target(CopyShaders ALL
     COMMENT "Copying shaders to build directory"
 )
 
-# Copy assets into the build directory.
+# Copy assets into the build directory
 if(EXISTS "${CMAKE_SOURCE_DIR}/assets")
     add_custom_target(CopyAssets ALL
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_SOURCE_DIR}/assets"
             "${CMAKE_BINARY_DIR}/assets"
-        COMMENT "Copying assets to build directory"
+    COMMENT "Copying assets to build directory"
     )
 endif()

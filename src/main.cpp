@@ -12,7 +12,6 @@
 #include "Renderer/VulkanContext.h"
 #include "Renderer/VulkanWindow.h"
 #include "Renderer/VulkanSwapchain.h"
-#include "Renderer/VulkanStaticBufferArena.h"
 #include "Renderer/VulkanBufferPool.h"
 #include "Renderer/VulkanUploadContext.h"
 #include "Renderer/VulkanUploadQueue.h"
@@ -89,21 +88,21 @@ int main()
         std::cout << "FireEngine initialized successfully!\n";
 
         // --------------------------------------------------
-        // 2. Create static mesh arena
+        // 2. Create mesh buffer pool
         // --------------------------------------------------
 
-        constexpr VkDeviceSize MESH_ARENA_SIZE =
+        constexpr VkDeviceSize MESH_POOL_BLOCK_SIZE =
             64ull * 1024ull * 1024ull;
 
-        VulkanStaticBufferArena meshArena(
+        VulkanBufferPool meshBufferPool(
             context,
-            MESH_ARENA_SIZE,
+            MESH_POOL_BLOCK_SIZE,
             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
             VK_BUFFER_USAGE_INDEX_BUFFER_BIT
         );
 
         // --------------------------------------------------
-        // 3. Load GMesh
+        // 3. Load GMesh into the buffer pool
         // --------------------------------------------------
 
         VulkanMesh mesh;
@@ -112,9 +111,11 @@ int main()
 
         if (!mesh.load(
             "assets/models/model.gmesh",
-            meshArena,
+            meshBufferPool,
             uploadContext))
         {
+            uploadContext.abort();
+
             throw std::runtime_error(
                 "Failed to load GMesh model."
             );
@@ -952,7 +953,7 @@ int main()
             // --------------------------------------------------
 
             const VkBuffer meshBuffer =
-                meshArena.getHandle();
+                meshBufferPool.getBuffer(meshAllocation);
 
             VkPipeline lastBoundPipeline = VK_NULL_HANDLE;
 
@@ -1148,7 +1149,7 @@ int main()
             const uint64_t lastSubmittedValue =
                 queue.getLastSubmittedValue();
 
-            meshArena.markUsed(lastSubmittedValue);
+            meshBufferPool.markUsed(meshAllocation, lastSubmittedValue);
             materialManager.markUsed(lastSubmittedValue);
 
             irradianceTexture.markUsed(lastSubmittedValue);
@@ -1161,6 +1162,10 @@ int main()
 
             const uint64_t completedTimelineValue =
                 queue.getCompletedValue();
+
+            meshBufferPool.collect(
+                completedTimelineValue
+            );
 
             materialBufferPool.collect(
                 completedTimelineValue
