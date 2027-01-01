@@ -13,7 +13,9 @@
 #include "Renderer/VulkanWindow.h"
 #include "Renderer/VulkanSwapchain.h"
 #include "Renderer/VulkanStaticBufferArena.h"
+#include "Renderer/VulkanBufferPool.h"
 #include "Renderer/VulkanUploadContext.h"
+#include "Renderer/VulkanUploadQueue.h"
 #include "Renderer/VulkanMesh.h"
 #include "Renderer/Camera.h"
 #include "Renderer/CameraController.h"
@@ -77,6 +79,11 @@ int main()
         VulkanUploadContext& uploadContext =
             engine.getUploadContext();
 
+        VulkanUploadQueue uploadQueue(
+            uploadContext,
+            queue
+        );
+
         auto& frames = engine.getFrames();
 
         std::cout << "FireEngine initialized successfully!\n";
@@ -113,10 +120,10 @@ int main()
             );
         }
 
-        const uint64_t uploadValue =
+        const uint64_t meshUploadValue =
             uploadContext.submit();
 
-        queue.waitForValue(uploadValue);
+        queue.waitForValue(meshUploadValue);
 
         const gmesh::View& meshView =
             mesh.getView();
@@ -136,20 +143,24 @@ int main()
             << " bytes\n";
 
         // --------------------------------------------------
-        // 4. Create descriptors and material storage
+        // 4. Create descriptors and material buffer pool
         // --------------------------------------------------
 
         VulkanDescriptors descriptors(context, 4096);
 
-        VulkanStaticBufferArena materialArena(
+        constexpr VkDeviceSize MATERIAL_POOL_BLOCK_SIZE =
+            1024ull * 1024ull;
+
+        VulkanBufferPool materialBufferPool(
             context,
-            1024 * 1024,
+            MATERIAL_POOL_BLOCK_SIZE,
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
         );
 
         MaterialManager materialManager(
-            materialArena,
-            uploadContext
+            materialBufferPool,
+            uploadContext,
+            queue
         );
 
         uint32_t requiredMaterialCount = 1;
@@ -244,7 +255,6 @@ int main()
             << baseColorImage.pixels.size()
             << " bytes\n";
 
-
         // --------------------------------------------------
         // Load BC5 normal map from disk
         // --------------------------------------------------
@@ -293,9 +303,6 @@ int main()
         // 7. Load baked image-based lighting textures
         // --------------------------------------------------
 
-        // These are the outputs from:
-        // baker.exe assets/ibl/studio.hdr
-        // Copy the generated DDS files into assets/ibl/.
         DDSImage irradianceImage =
             loadDDS("assets/ibl/grasslands_sunset_1k_irradiance.dds");
 
@@ -416,8 +423,6 @@ int main()
             material.baseColorFactor = glm::vec4(1.0f);
             material.baseColorTexture = baseColorTexture;
 
-            // Test UV1 selection for the base-color texture.
-            // Set to 0 to use UV0 instead.
             material.baseColorUV = false;
 
             material.normalTexture = normalTexture;
@@ -426,21 +431,110 @@ int main()
             material.roughnessFactor = 0.5f;
             material.metallicFactor = 0.0f;
 
-
             materialManager.addMaterial(std::move(material));
         }
 
-        const uint64_t materialUploadValue =
-            materialManager.upload();
+        materialManager.upload(uploadQueue);
 
-        queue.waitForValue(materialUploadValue);
+        // --------------------------------------------------
+        // Test 1: Failed processing preserves pending uploads
+        // --------------------------------------------------
+
+        const uint32_t pendingBeforeFailure =
+            uploadQueue.getPendingUploadCount();
+
+        if (pendingBeforeFailure == 0 ||
+            !materialManager.hasQueuedUpload() ||
+            !materialManager.hasPendingUploads())
+        {
+            throw std::runtime_error(
+                "Initial material upload was not queued correctly."
+            );
+        }
+
+        // Deliberately make processUploads() reject the operation.
+        // It must not consume the pending upload jobs.
+        uploadContext.begin();
+
+        bool processingRejected = false;
+
+        try
+        {
+            uploadQueue.processUploads();
+        }
+        catch (const std::exception&)
+        {
+            processingRejected = true;
+        }
+
+        if (uploadContext.isRecording())
+            uploadContext.abort();
+
+        if (!processingRejected)
+        {
+            throw std::runtime_error(
+                "Upload queue accepted processing while the upload context was already recording."
+            );
+        }
+
+        if (uploadQueue.getPendingUploadCount() != pendingBeforeFailure)
+        {
+            throw std::runtime_error(
+                "Upload queue lost jobs after failed processing."
+            );
+        }
+
+        if (!materialManager.hasQueuedUpload() ||
+            !materialManager.hasPendingUploads())
+        {
+            throw std::runtime_error(
+                "MaterialManager lost its pending state after failed processing."
+            );
+        }
+
+        std::cout
+            << "[PASS] Failed processing preserved pending uploads.\n";
+
+        // --------------------------------------------------
+        // Test 2: Retry the upload successfully
+        // --------------------------------------------------
+
+        const uint64_t materialUploadValue =
+            uploadQueue.processUploads();
+
+        if (materialUploadValue == 0)
+        {
+            throw std::runtime_error(
+                "Material upload retry did not submit anything."
+            );
+        }
+
+        materialManager.onUploadsSubmitted(materialUploadValue);
+
+        if (materialManager.hasQueuedUpload() ||
+            materialManager.hasPendingUploads())
+        {
+            throw std::runtime_error(
+                "MaterialManager did not clear its state after successful submission."
+            );
+        }
+
+        if (uploadQueue.hasPendingUploads())
+        {
+            throw std::runtime_error(
+                "Upload queue still contains jobs after successful submission."
+            );
+        }
+
+        std::cout
+            << "[PASS] Initial material upload and acknowledgement.\n";
 
         descriptors.setMaterialBuffer(
             materialManager.getDescriptorInfo()
         );
 
         // --------------------------------------------------
-        // 8. Create graphics pipeline variants
+        // 9. Create graphics pipeline variants
         // --------------------------------------------------
 
         constexpr bool ENABLE_UV1_PIPELINE = false;
@@ -462,14 +556,14 @@ int main()
             << '\n';
 
         // --------------------------------------------------
-        // 9. Model transform
+        // 10. Model transform
         // --------------------------------------------------
 
         const glm::mat4 modelMatrix =
             mesh.getDefaultModelMatrix();
 
         // --------------------------------------------------
-        // 10. Create cameras
+        // 11. Create cameras
         // --------------------------------------------------
 
         constexpr float CAMERA_FOV = 45.0f;
@@ -537,7 +631,7 @@ int main()
         bool previousF2State = false;
 
         // --------------------------------------------------
-        // 11. Profiler
+        // 12. Profiler
         // --------------------------------------------------
 
         VulkanProfiler profiler(
@@ -558,6 +652,7 @@ int main()
             << "Alt + Middle Mouse - Pan\n"
             << "Alt + Right Mouse - Dolly\n"
             << "Mouse wheel - Zoom\n"
+            << "M - Toggle material tint\n"
             << "-----------------------\n";
 
         const VkClearColorValue clearColor =
@@ -571,8 +666,11 @@ int main()
         auto previousFrameTime = startTime;
 
         // --------------------------------------------------
-        // 12. Main loop
+        // 13. Main loop
         // --------------------------------------------------
+
+        bool previousMState = false;
+        bool materialTintEnabled = false;
 
         while (engine.isRunning())
         {
@@ -639,6 +737,66 @@ int main()
                 playerController.update(deltaTime);
 
             // --------------------------------------------------
+            // Runtime material update test (M)
+            // --------------------------------------------------
+
+            const bool mDown =
+                glfwGetKey(
+                    window.getHandle(),
+                    GLFW_KEY_M
+                ) == GLFW_PRESS;
+
+            if (mDown && !previousMState)
+            {
+                materialTintEnabled = !materialTintEnabled;
+
+                Material updatedMaterial =
+                    materialManager.getMaterial(0);
+
+                updatedMaterial.baseColorFactor =
+                    materialTintEnabled
+                    ? glm::vec4(1.0f, 0.2f, 0.2f, 1.0f)
+                    : glm::vec4(1.0f);
+
+                materialManager.updateMaterial(
+                    0,
+                    std::move(updatedMaterial)
+                );
+
+                materialManager.enqueuePendingUploads(
+                    uploadQueue
+                );
+
+                const uint64_t materialUpdateValue =
+                    uploadQueue.processUploads();
+
+                if (materialUpdateValue == 0)
+                {
+                    throw std::runtime_error(
+                        "Runtime material update was not submitted."
+                    );
+                }
+
+                materialManager.onUploadsSubmitted(materialUpdateValue);
+
+                if (materialManager.hasQueuedUpload() ||
+                    materialManager.hasPendingUploads() ||
+                    uploadQueue.hasPendingUploads())
+                {
+                    throw std::runtime_error(
+                        "Runtime material update was not fully acknowledged."
+                    );
+                }
+
+                std::cout
+                    << "[PASS] Runtime material update submitted. Timeline: "
+                    << materialUpdateValue
+                    << '\n';
+            }
+
+            previousMState = mDown;
+
+            // --------------------------------------------------
             // Begin frame
             // --------------------------------------------------
 
@@ -673,7 +831,7 @@ int main()
             activeCamera->setAspectRatio(aspectRatio);
 
             // --------------------------------------------------
-            // GPU timing
+            // GPU timing and resource collection
             // --------------------------------------------------
 
             const uint64_t completedValue =
@@ -808,10 +966,7 @@ int main()
                 const gmesh::Mesh& owningMesh =
                     meshView.meshes[submesh.meshIndex];
 
-                // --------------------------------------------------
-                // Resolve material
-                // --------------------------------------------------
-
+                // Resolve material.
                 uint32_t materialIndex = submesh.material;
 
                 if (materialIndex == gmesh::kInvalidIndex ||
@@ -837,10 +992,7 @@ int main()
                     );
                 }
 
-                // --------------------------------------------------
-                // Select pipeline
-                // --------------------------------------------------
-
+                // Select pipeline.
                 const VkPipeline selectedPipeline =
                     usesUV1
                     ? graphicsPipeline.getUV1Handle()
@@ -857,10 +1009,7 @@ int main()
                     lastBoundPipeline = selectedPipeline;
                 }
 
-                // --------------------------------------------------
-                // Vertex buffers
-                // --------------------------------------------------
-
+                // Vertex buffers.
                 const VkBuffer vertexBuffers[4] =
                 {
                     meshBuffer,
@@ -887,9 +1036,6 @@ int main()
                         gmesh::getUVOffsetOrUV0(owningMesh, 1)
                 };
 
-                // UV0 pipeline has only bindings 0, 1, and 2.
-                // UV1 pipeline also consumes binding 3.
-
                 vkCmdBindVertexBuffers(
                     cmd,
                     0,
@@ -898,10 +1044,7 @@ int main()
                     vertexBufferOffsets
                 );
 
-                // --------------------------------------------------
-                // Index buffer
-                // --------------------------------------------------
-
+                // Index buffer.
                 const VkDeviceSize indexBufferOffset =
                     meshAllocation.offset +
                     submesh.indexOffset;
@@ -918,10 +1061,7 @@ int main()
                     indexType
                 );
 
-                // --------------------------------------------------
-                // Push constants
-                // --------------------------------------------------
-
+                // Push constants.
                 MeshPushConstants pushConstants{};
 
                 pushConstants.frameConstantsAddress =
@@ -956,9 +1096,6 @@ int main()
                     sizeof(MeshPushConstants),
                     &pushConstants
                 );
-
-                // Indices are local to the owning mesh.
-                // Vertex buffer offsets already include baseVertex.
 
                 vkCmdDrawIndexed(
                     cmd,
@@ -1013,12 +1150,21 @@ int main()
 
             meshArena.markUsed(lastSubmittedValue);
             materialManager.markUsed(lastSubmittedValue);
+
             irradianceTexture.markUsed(lastSubmittedValue);
             prefilteredTexture.markUsed(lastSubmittedValue);
             brdfLUTTexture.markUsed(lastSubmittedValue);
 
+            // --------------------------------------------------
+            // Collect completed GPU resources
+            // --------------------------------------------------
+
             const uint64_t completedTimelineValue =
                 queue.getCompletedValue();
+
+            materialBufferPool.collect(
+                completedTimelineValue
+            );
 
             descriptors.collectGarbage(
                 completedTimelineValue
@@ -1032,7 +1178,7 @@ int main()
         }
 
         // --------------------------------------------------
-        // 13. Shutdown
+        // 14. Shutdown
         // --------------------------------------------------
 
         std::cout << "\nRender loop finished.\n";

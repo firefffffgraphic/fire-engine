@@ -488,3 +488,26 @@ void VulkanCommandBuffer::blitToSwapchainImage(
     );
 }
 
+void VulkanCommandBuffer::abort()
+{
+    if (commandBuffer == VK_NULL_HANDLE)
+        throw std::runtime_error("Cannot abort a null command buffer.");
+
+    // This command buffer must not be pending on the GPU.
+    // UploadContext only calls this for work that was not submitted.
+    const VkResult result = vkResetCommandBuffer(
+        commandBuffer,
+        0
+    );
+
+    if (result != VK_SUCCESS)
+    {
+        throw std::runtime_error(
+            "Failed to abort Vulkan command buffer: " +
+            std::to_string(result)
+        );
+    }
+
+    recording = false;
+}
+

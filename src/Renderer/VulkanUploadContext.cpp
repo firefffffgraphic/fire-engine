@@ -1058,6 +1058,31 @@ void VulkanUploadContext::uploadCubeImage(
     );
 }
 
+void VulkanUploadContext::abort()
+{
+    if (!recording)
+    {
+        throw std::runtime_error(
+            "Cannot abort an upload context that is not recording."
+        );
+    }
+
+    UploadSlot& slot = slots[currentSlot];
+
+    // Discard all recorded commands.
+    slot.commandBuffer->abort();
+
+    // None of these staging buffers were submitted.
+    slot.stagingBuffers.clear();
+    slot.destinationBuffers.clear();
+
+    slot.retireValue = 0;
+
+    recording = false;
+
+    // Keep currentSlot unchanged. It can be reused immediately.
+}
+
 uint64_t VulkanUploadContext::submit()
 {
     if (!recording)
@@ -1069,8 +1094,12 @@ uint64_t VulkanUploadContext::submit()
 
     UploadSlot& slot = slots[currentSlot];
 
+    // Finish recording. If this fails, recording remains true
+    // and the caller can abort the command buffer.
     slot.commandBuffer->end();
 
+    // If this throws, the submission was not accepted.
+    // The caller can safely abort and retry.
     queue.submit(
         *slot.commandBuffer,
         {},
@@ -1079,14 +1108,27 @@ uint64_t VulkanUploadContext::submit()
         VK_NULL_HANDLE
     );
 
+    // --------------------------------------------------
+    // Submission accepted: commit the upload slot.
+    // Nothing below should throw.
+    // --------------------------------------------------
+
     const uint64_t retireValue =
         queue.getLastSubmittedValue();
 
     slot.retireValue = retireValue;
 
-    for (auto& stagingBuffer : slot.stagingBuffers)
-        stagingBuffer->markUsed(retireValue);
+    recording = false;
 
+    currentSlot = (currentSlot + 1) %
+        static_cast<uint32_t>(slots.size());
+
+    // Keep staging buffers owned by this slot until its
+    // retire value completes. Their lifetime is protected
+    // by the slot itself.
+    //
+    // Mark destination buffers so their allocations cannot
+    // be released before this upload completes.
     for (VulkanBuffer* destination : slot.destinationBuffers)
     {
         if (destination)
@@ -1095,14 +1137,8 @@ uint64_t VulkanUploadContext::submit()
 
     slot.destinationBuffers.clear();
 
-    recording = false;
-
-    currentSlot = (currentSlot + 1) %
-        static_cast<uint32_t>(slots.size());
-
     return retireValue;
 }
-
 bool VulkanUploadContext::isRecording() const
 {
     return recording;

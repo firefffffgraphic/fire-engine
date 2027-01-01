@@ -297,7 +297,7 @@ void VulkanBuffer::read(
 }
 
 
-void VulkanBuffer::markUsed(uint64_t timelineValue)
+void VulkanBuffer::markUsed(uint64_t timelineValue) noexcept
 {
     if (timelineValue > lastUseTimelineValue)
     {
@@ -309,6 +309,7 @@ uint64_t VulkanBuffer::getLastUseTimelineValue() const
 {
     return lastUseTimelineValue;
 }
+
 
 
 void VulkanBuffer::copyTo(
@@ -353,12 +354,13 @@ void VulkanBuffer::copyTo(
     if (size == 0)
         return;
 
+    VkCommandBuffer handle = commandBuffer.getHandle();
+
+    // Copy buffer data.
     VkBufferCopy copyRegion{};
     copyRegion.srcOffset = sourceOffset;
     copyRegion.dstOffset = destinationOffset;
     copyRegion.size = size;
-
-    VkCommandBuffer handle = commandBuffer.getHandle();
 
     vkCmdCopyBuffer(
         handle,
@@ -368,79 +370,100 @@ void VulkanBuffer::copyTo(
         &copyRegion
     );
 
-    // Make the copied data visible to subsequent GPU reads.
-    VkAccessFlags destinationAccess = 0;
+    // Determine the destination synchronization scope.
+    VkPipelineStageFlags2 destinationStages = 0;
+    VkAccessFlags2 destinationAccess = 0;
 
-    // Only the stages that can actually consume this buffer.
-    VkPipelineStageFlags destinationStages = 0;
-
-    constexpr VkPipelineStageFlags shaderStages =
-        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    constexpr VkPipelineStageFlags2 shaderStages =
+        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 
     if (destination.usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
     {
-        destinationAccess |= VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
-        destinationStages |= VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
+        destinationAccess |=
+            VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
+
+        destinationStages |=
+            VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT;
     }
 
     if (destination.usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT)
     {
-        destinationAccess |= VK_ACCESS_INDEX_READ_BIT;
-        destinationStages |= VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
+        destinationAccess |=
+            VK_ACCESS_2_INDEX_READ_BIT;
+
+        destinationStages |=
+            VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT;
     }
 
     if (destination.usage & VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)
     {
-        destinationAccess |= VK_ACCESS_UNIFORM_READ_BIT;
+        destinationAccess |=
+            VK_ACCESS_2_UNIFORM_READ_BIT;
+
         destinationStages |= shaderStages;
     }
 
     if (destination.usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
     {
         destinationAccess |=
-            VK_ACCESS_SHADER_READ_BIT |
-            VK_ACCESS_SHADER_WRITE_BIT;
+            VK_ACCESS_2_SHADER_READ_BIT |
+            VK_ACCESS_2_SHADER_WRITE_BIT;
+
         destinationStages |= shaderStages;
     }
 
     if (destination.usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
     {
-        destinationAccess |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-        destinationStages |= VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+        destinationAccess |=
+            VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+
+        destinationStages |=
+            VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
     }
 
-    // Unknown consumer: fall back to the conservative scope.
+    // Conservative fallback for other buffer usages.
     if (destinationAccess == 0)
     {
-        destinationAccess = VK_ACCESS_MEMORY_READ_BIT;
-        destinationStages = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        destinationAccess = VK_ACCESS_2_MEMORY_READ_BIT;
+        destinationStages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     }
 
-    VkBufferMemoryBarrier barrier{};
-    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    // Synchronization2 buffer barrier.
+    VkBufferMemoryBarrier2 barrier{};
+    barrier.sType =
+        VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+
+    barrier.srcStageMask =
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+
+    barrier.srcAccessMask =
+        VK_ACCESS_2_TRANSFER_WRITE_BIT;
+
+    barrier.dstStageMask = destinationStages;
     barrier.dstAccessMask = destinationAccess;
+
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+
     barrier.buffer = destination.buffer;
     barrier.offset = destinationOffset;
     barrier.size = size;
 
-    vkCmdPipelineBarrier(
+    VkDependencyInfo dependencyInfo{};
+    dependencyInfo.sType =
+        VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+
+    dependencyInfo.bufferMemoryBarrierCount = 1;
+    dependencyInfo.pBufferMemoryBarriers = &barrier;
+
+    vkCmdPipelineBarrier2(
         handle,
-        VK_PIPELINE_STAGE_TRANSFER_BIT,
-        destinationStages,
-        0,
-        0,
-        nullptr,
-        1,
-        &barrier,
-        0,
-        nullptr
+        &dependencyInfo
     );
 }
+
 
 VkBuffer VulkanBuffer::getHandle() const
 {
